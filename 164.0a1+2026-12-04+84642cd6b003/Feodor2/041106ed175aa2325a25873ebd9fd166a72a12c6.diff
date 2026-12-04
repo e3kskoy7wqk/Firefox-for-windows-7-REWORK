@@ -1,0 +1,640 @@
+diff --git a/widget/CompositorWidget.h b/widget/CompositorWidget.h
+index 9c24034..3c8ce17 100644
+--- a/widget/CompositorWidget.h
++++ b/widget/CompositorWidget.h
+@@ -152,6 +152,14 @@ class CompositorWidget {
+     EndRemoteDrawing();
+   }
+ 
++  /**
++   * Return true when it is better to defer EndRemoteDrawing().
++   *
++   * Called by BasicCompositor on the compositor thread for OMTC drawing
++   * after each composition.
++   */
++  virtual bool NeedsToDeferEndRemoteDrawing() { return false; }
++
+   /**
+    * Some widgets (namely Gtk) may need clean up underlying surface
+    * before painting to draw transparent objects correctly. Return
+diff --git a/widget/headless/HeadlessCompositorWidgetParent.cpp b/widget/headless/HeadlessCompositorWidgetParent.cpp
+index 831eeeb..b5043e3 100644
+--- a/widget/headless/HeadlessCompositorWidgetParent.cpp
++++ b/widget/headless/HeadlessCompositorWidgetParent.cpp
+@@ -62,6 +62,11 @@ mozilla::ipc::IPCResult HeadlessCompositorWidgetParent::RecvUpdateTransparency(
+     const TransparencyMode&) {
+   return IPC_OK();
+ }
++
++mozilla::ipc::IPCResult
++HeadlessCompositorWidgetParent::RecvClearTransparentWindow() {
++  return IPC_OK();
++}
+ #endif
+ 
+ }  // namespace mozilla::widget
+diff --git a/widget/headless/HeadlessCompositorWidgetParent.h b/widget/headless/HeadlessCompositorWidgetParent.h
+index 021b162..75e214d 100644
+--- a/widget/headless/HeadlessCompositorWidgetParent.h
++++ b/widget/headless/HeadlessCompositorWidgetParent.h
+@@ -43,6 +43,7 @@ class HeadlessCompositorWidgetParent final : public PCompositorWidgetParent,
+       const bool& aIsFullyOccluded) override;
+   mozilla::ipc::IPCResult RecvUpdateTransparency(
+       const TransparencyMode& aMode) override;
++  mozilla::ipc::IPCResult RecvClearTransparentWindow() override;
+ #endif
+ 
+ #ifdef MOZ_WIDGET_GTK
+diff --git a/widget/windows/CompositorWidgetChild.cpp b/widget/windows/CompositorWidgetChild.cpp
+index b5b1249..c898041 100644
+--- a/widget/windows/CompositorWidgetChild.cpp
++++ b/widget/windows/CompositorWidgetChild.cpp
+@@ -47,6 +47,11 @@ bool CompositorWidgetChild::Initialize(
+     return true;
+   }
+ 
++  LONG_PTR exStyle = ::GetWindowLongPtrW(mWnd, GWL_EXSTYLE);
++  if (exStyle & WS_EX_COMPOSITED) {
++    ::SetWindowLongPtrW(mWnd, GWL_EXSTYLE, exStyle & ~WS_EX_COMPOSITED);
++  }
++
+   mRemoteBackbufferProvider = std::make_unique<remote_backbuffer::Provider>();
+   if (!mRemoteBackbufferProvider->Initialize(mWnd, OtherPid())) {
+     return false;
+@@ -91,6 +96,10 @@ void CompositorWidgetChild::UpdateTransparency(TransparencyMode aMode) {
+   (void)SendUpdateTransparency(aMode);
+ }
+ 
++void CompositorWidgetChild::ClearTransparentWindow() {
++  (void)SendClearTransparentWindow();
++}
++
+ mozilla::ipc::IPCResult CompositorWidgetChild::RecvObserveVsync() {
+   mVsyncDispatcher->SetCompositorVsyncObserver(mVsyncObserver);
+   return IPC_OK();
+diff --git a/widget/windows/CompositorWidgetChild.h b/widget/windows/CompositorWidgetChild.h
+index c426336..9a23ff3 100644
+--- a/widget/windows/CompositorWidgetChild.h
++++ b/widget/windows/CompositorWidgetChild.h
+@@ -37,6 +37,7 @@ class CompositorWidgetChild final : public PCompositorWidgetChild,
+   void NotifyVisibilityUpdated(bool aIsFullyOccluded) override;
+ 
+   void UpdateTransparency(TransparencyMode) override;
++  void ClearTransparentWindow() override;
+ 
+   mozilla::ipc::IPCResult RecvObserveVsync() override;
+   mozilla::ipc::IPCResult RecvUnobserveVsync() override;
+diff --git a/widget/windows/CompositorWidgetParent.cpp b/widget/windows/CompositorWidgetParent.cpp
+index fe87f75..2ff2a90 100644
+--- a/widget/windows/CompositorWidgetParent.cpp
++++ b/widget/windows/CompositorWidgetParent.cpp
+@@ -86,6 +86,8 @@ void CompositorWidgetParent::EndRemoteDrawingInRegion(
+       aInvalidRegion.ToUnknownRegion());
+ }
+ 
++bool CompositorWidgetParent::NeedsToDeferEndRemoteDrawing() { return false; }
++
+ already_AddRefed<gfx::DrawTarget>
+ CompositorWidgetParent::GetBackBufferDrawTarget(gfx::DrawTarget* aScreenTarget,
+                                                 const gfx::IntRect& aRect,
+@@ -145,6 +147,31 @@ mozilla::ipc::IPCResult CompositorWidgetParent::RecvNotifyClientSizeChanged(
+   return IPC_OK();
+ }
+ 
++mozilla::ipc::IPCResult CompositorWidgetParent::RecvClearTransparentWindow() {
++  gfx::CriticalSectionAutoEnter lock(&mPresentLock);
++
++  if (!mRemoteBackbufferClient) {
++    return IPC_OK();
++  }
++
++  RefPtr<DrawTarget> drawTarget = mRemoteBackbufferClient->BorrowDrawTarget();
++  if (!drawTarget) {
++    return IPC_OK();
++  }
++
++  IntSize size = drawTarget->GetSize();
++  if (size.IsEmpty()) {
++    return IPC_OK();
++  }
++
++  drawTarget->ClearRect(Rect(0, 0, size.width, size.height));
++
++  (void)mRemoteBackbufferClient->PresentDrawTarget(
++      IntRect(0, 0, size.width, size.height));
++
++  return IPC_OK();
++}
++
+ nsIWidget* CompositorWidgetParent::RealWidget() { return nullptr; }
+ 
+ void CompositorWidgetParent::ObserveVsync(VsyncObserver* aObserver) {
+diff --git a/widget/windows/CompositorWidgetParent.h b/widget/windows/CompositorWidgetParent.h
+index 66ed570..cf5d6da 100644
+--- a/widget/windows/CompositorWidgetParent.h
++++ b/widget/windows/CompositorWidgetParent.h
+@@ -35,6 +35,7 @@ class CompositorWidgetParent final : public PCompositorWidgetParent,
+   void EndRemoteDrawingInRegion(
+       gfx::DrawTarget* aDrawTarget,
+       const LayoutDeviceIntRegion& aInvalidRegion) override;
++  bool NeedsToDeferEndRemoteDrawing() override;
+   LayoutDeviceIntSize GetClientSize() override;
+   already_AddRefed<gfx::DrawTarget> GetBackBufferDrawTarget(
+       gfx::DrawTarget* aScreenTarget, const gfx::IntRect& aRect,
+@@ -53,6 +54,7 @@ class CompositorWidgetParent final : public PCompositorWidgetParent,
+       const bool& aIsFullyOccluded) override;
+   mozilla::ipc::IPCResult RecvUpdateTransparency(
+       const TransparencyMode& aTransparencyMode) override;
++  mozilla::ipc::IPCResult RecvClearTransparentWindow() override;
+   mozilla::ipc::IPCResult RecvNotifyClientSizeChanged(
+       const LayoutDeviceIntSize& aClientSize) override;
+   void ActorDestroy(ActorDestroyReason aWhy) override;
+diff --git a/widget/windows/GdiBackBuffer.cpp b/widget/windows/GdiBackBuffer.cpp
+index 3ae0ec2..04cc317 100644
+--- a/widget/windows/GdiBackBuffer.cpp
++++ b/widget/windows/GdiBackBuffer.cpp
+@@ -102,6 +102,37 @@ bool GdiBackBuffer::BlitTo(HDC aDC, const IntRect& aRect) const {
+                   aRect.x, aRect.y, SRCCOPY);
+ }
+ 
++bool GdiBackBuffer::RedrawTransparentWindow(HWND aWindowHandle,
++                                            POINT* aPosition) const {
++  BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
++  POINT srcPos = {0, 0};
++  RECT clientRect = {};
++  if (!::GetClientRect(aWindowHandle, &clientRect)) {
++    return false;
++  }
++  MOZ_ASSERT(clientRect.left == 0);
++  MOZ_ASSERT(clientRect.top == 0);
++  int32_t width = clientRect.right;
++  int32_t height = clientRect.bottom;
++  SIZE winSize = {width, height};
++  // Window resize could cause the client area to be different than
++  // the buffer's size. If the client area doesn't match,
++  // RedrawTransparentWindow() returns false without calling UpdateLayeredWindow().
++  // Another call to UpdateLayeredWindow() will follow shortly, since the
++  // resize will eventually force the backbuffer to repaint itself again.
++  // When client area is larger than the buffer's size,
++  // UpdateLayeredWindow() draws the window completely invisible. But it
++  // does not return false.
++  if (width != mSize.width || height != mSize.height) {
++    return false;
++  }
++
++  ::GdiFlush();
++  return !!::UpdateLayeredWindow(
++      aWindowHandle, nullptr /*paletteDC*/, aPosition, &winSize,
++      mDC, &srcPos, 0 /*colorKey*/, &bf, ULW_ALPHA);
++}
++
+ void GdiBackBuffer::CopyPixelsFrom(const GdiBackBuffer& aOther) {
+   if (!mData || !aOther.mData) {
+     return;
+diff --git a/widget/windows/GdiBackBuffer.h b/widget/windows/GdiBackBuffer.h
+index 42dc94d..99b3d09 100644
+--- a/widget/windows/GdiBackBuffer.h
++++ b/widget/windows/GdiBackBuffer.h
+@@ -44,6 +44,8 @@ class GdiBackBuffer final {
+   already_AddRefed<gfx::DrawTarget> CreateDrawTarget();
+ 
+   bool BlitTo(HDC aDC, const gfx::IntRect& aRect) const;
++  bool RedrawTransparentWindow(HWND aWindowHandle,
++                               POINT* aPosition = nullptr) const;
+ 
+   // Copies the overlapping area of aOther's pixels, without scaling.
+   void CopyPixelsFrom(const GdiBackBuffer& aOther);
+diff --git a/widget/windows/InProcessWinCompositorWidget.cpp b/widget/windows/InProcessWinCompositorWidget.cpp
+index 669e7e9..603696d 100644
+--- a/widget/windows/InProcessWinCompositorWidget.cpp
++++ b/widget/windows/InProcessWinCompositorWidget.cpp
+@@ -8,12 +8,16 @@
+ 
+ #include "HeadlessCompositorWidget.h"
+ #include "HeadlessWidget.h"
++#include "VRShMem.h"
+ #include "VsyncDispatcher.h"
+ #include "WinCompositorWindowThread.h"
+ #include "gfxPlatform.h"
++#include "mozilla/StaticPrefs_layers.h"
++#include "mozilla/gfx/DeviceManagerDx.h"
+ #include "mozilla/gfx/Point.h"
+ #include "mozilla/layers/Compositor.h"
+ #include "mozilla/layers/CompositorThread.h"
++#include "mozilla/webrender/RenderThread.h"
+ #include "mozilla/widget/PlatformWidgetTypes.h"
+ #include "nsIWidget.h"
+ #include "nsWindow.h"
+@@ -32,10 +36,11 @@ RefPtr<CompositorWidget> CompositorWidget::CreateLocal(
+     return new HeadlessCompositorWidget(
+         aInitData.get_HeadlessCompositorWidgetInitData(), aOptions,
+         static_cast<HeadlessWidget*>(aWidget));
++  } else {
++    return new InProcessWinCompositorWidget(
++        aInitData.get_WinCompositorWidgetInitData(), aOptions,
++        static_cast<nsWindow*>(aWidget));
+   }
+-  return new InProcessWinCompositorWidget(
+-      aInitData.get_WinCompositorWidgetInitData(), aOptions,
+-      static_cast<nsWindow*>(aWidget));
+ }
+ 
+ InProcessWinCompositorWidget::InProcessWinCompositorWidget(
+@@ -46,10 +51,26 @@ InProcessWinCompositorWidget::InProcessWinCompositorWidget(
+       mWnd(reinterpret_cast<HWND>(aInitData.hWnd())) {
+   MOZ_ASSERT(mWindow);
+   MOZ_ASSERT(mWnd && ::IsWindow(mWnd));
++
++  if (aOptions.UseSoftwareWebRender()) {
++    LONG_PTR exStyle = ::GetWindowLongPtrW(mWnd, GWL_EXSTYLE);
++    if (exStyle & WS_EX_COMPOSITED) {
++      ::SetWindowLongPtrW(mWnd, GWL_EXSTYLE, exStyle & ~WS_EX_COMPOSITED);
++    }
++  }
++
++  // mNotDeferEndRemoteDrawing is set on the main thread during init,
++  // but is only accessed after on the compositor thread.
++  mNotDeferEndRemoteDrawing =
++      StaticPrefs::layers_offmainthreadcomposition_frame_rate() == 0 ||
++      gfxPlatform::IsInLayoutAsapMode() || gfxPlatform::ForceSoftwareVsync();
+ }
+ 
+ void InProcessWinCompositorWidget::OnDestroyWindow() {
+   gfx::CriticalSectionAutoEnter presentLock(&mPresentLock);
++  if (!mIsDrawing) {
++    mBackBuffer.Release();
++  }
+ }
+ 
+ bool InProcessWinCompositorWidget::OnWindowResize(
+@@ -57,6 +78,10 @@ bool InProcessWinCompositorWidget::OnWindowResize(
+   return true;
+ }
+ 
++bool InProcessWinCompositorWidget::DrawsToMemoryDC() const {
++  return ::GetWindowLongPtrW(mWnd, GWL_EXSTYLE) & WS_EX_LAYERED;
++}
++
+ bool InProcessWinCompositorWidget::PreRender(WidgetRenderingContext* aContext) {
+   // This can block waiting for WM_SETTEXT to finish
+   // Using PreRender is unnecessarily pessimistic because
+@@ -101,6 +126,11 @@ void InProcessWinCompositorWidget::EndRemoteDrawingInRegion(
+   }
+   mIsDrawing = false;
+ 
++  if (DrawsToMemoryDC()) {
++    RedrawTransparentWindow(mBackBuffer);
++    return;
++  }
++
+   HDC windowDC = ::GetDC(mWnd);
+   if (!windowDC) {
+     return;
+@@ -115,6 +145,34 @@ void InProcessWinCompositorWidget::EndRemoteDrawingInRegion(
+   ::ReleaseDC(mWnd, windowDC);
+ }
+ 
++bool InProcessWinCompositorWidget::NeedsToDeferEndRemoteDrawing() {
++  if (mNotDeferEndRemoteDrawing) {
++    return false;
++  }
++
++  IDirectDraw7* ddraw = DeviceManagerDx::Get()->GetDirectDraw();
++  if (!ddraw) {
++    return false;
++  }
++
++  DWORD scanLine = 0;
++  int height = ::GetSystemMetrics(SM_CYSCREEN);
++  HRESULT ret = ddraw->GetScanLine(&scanLine);
++  if (ret == DDERR_VERTICALBLANKINPROGRESS) {
++    scanLine = 0;
++  } else if (ret != DD_OK) {
++    return false;
++  }
++
++  // Check if there is a risk of tearing with GDI.
++  if (static_cast<int>(scanLine) > height / 2) {
++    // No need to defer.
++    return false;
++  }
++
++  return true;
++}
++
+ bool InProcessWinCompositorWidget::InitCompositor(
+     layers::Compositor* aCompositor) {
+   return true;
+@@ -126,7 +184,14 @@ void InProcessWinCompositorWidget::LeavePresentLock() { mPresentLock.Leave(); }
+ 
+ void InProcessWinCompositorWidget::UpdateTransparency(TransparencyMode aMode) {
+   gfx::CriticalSectionAutoEnter presentLock(&mPresentLock);
++  if (TransparencyModeIs(aMode)) {
++    return;
++  }
++
+   SetTransparencyMode(aMode);
++  if (!mIsDrawing) {
++    mBackBuffer.Release();
++  }
+ }
+ 
+ void InProcessWinCompositorWidget::NotifyVisibilityUpdated(
+@@ -139,6 +204,33 @@ bool InProcessWinCompositorWidget::GetWindowIsFullyOccluded() const {
+   return isFullyOccluded;
+ }
+ 
++void InProcessWinCompositorWidget::ClearTransparentWindow() {
++  gfx::CriticalSectionAutoEnter presentLock(&mPresentLock);
++  if (!DrawsToMemoryDC() || mIsDrawing ||
++      !mBackBuffer.Ensure(nullptr, GetClientSize().ToUnknownSize())) {
++    return;
++  }
++
++  RefPtr<DrawTarget> drawTarget = mBackBuffer.CreateDrawTarget();
++  if (!drawTarget) {
++    return;
++  }
++  drawTarget->ClearRect(Rect(drawTarget->GetRect()));
++  drawTarget->Flush();
++  RedrawTransparentWindow(mBackBuffer);
++}
++
++bool InProcessWinCompositorWidget::RedrawTransparentWindow(
++    const GdiBackBuffer& aBackBuffer) {
++  HWND hWnd = WinUtils::GetTopLevelHWND(mWnd, true);
++  RECT winRect;
++  if (!::GetWindowRect(hWnd, &winRect)) {
++    return false;
++  }
++  POINT position = {winRect.left, winRect.top};
++  return aBackBuffer.RedrawTransparentWindow(hWnd, &position);
++}
++
+ bool InProcessWinCompositorWidget::IsHidden() const { return ::IsIconic(mWnd); }
+ 
+ nsIWidget* InProcessWinCompositorWidget::RealWidget() { return mWindow; }
+diff --git a/widget/windows/InProcessWinCompositorWidget.h b/widget/windows/InProcessWinCompositorWidget.h
+index e8721cd..d5d70b8 100644
+--- a/widget/windows/InProcessWinCompositorWidget.h
++++ b/widget/windows/InProcessWinCompositorWidget.h
+@@ -30,6 +30,7 @@ class InProcessWinCompositorWidget final
+   void EndRemoteDrawingInRegion(
+       gfx::DrawTarget* aDrawTarget,
+       const LayoutDeviceIntRegion& aInvalidRegion) override;
++  bool NeedsToDeferEndRemoteDrawing() override;
+   LayoutDeviceIntSize GetClientSize() override;
+   bool InitCompositor(layers::Compositor* aCompositor) override;
+   CompositorWidgetDelegate* AsDelegate() override { return this; }
+@@ -43,6 +44,10 @@ class InProcessWinCompositorWidget final
+   bool OnWindowResize(const LayoutDeviceIntSize& aSize) override;
+   void UpdateTransparency(TransparencyMode aMode) override;
+   void NotifyVisibilityUpdated(bool aIsFullyOccluded) override;
++  void ClearTransparentWindow() override;
++
++  bool DrawsToMemoryDC() const;
++  bool RedrawTransparentWindow(const GdiBackBuffer& aBackBuffer);
+ 
+   bool GetWindowIsFullyOccluded() const override;
+ 
+@@ -64,6 +69,8 @@ class InProcessWinCompositorWidget final
+   mozilla::Atomic<bool, MemoryOrdering::Relaxed> mIsFullyOccluded;
+   GdiBackBuffer mBackBuffer;
+   bool mIsDrawing = false;
++
++  bool mNotDeferEndRemoteDrawing;
+ };
+ 
+ }  // namespace mozilla::widget
+diff --git a/widget/windows/PCompositorWidget.ipdl b/widget/windows/PCompositorWidget.ipdl
+index c87c772..335147a 100644
+--- a/widget/windows/PCompositorWidget.ipdl
++++ b/widget/windows/PCompositorWidget.ipdl
+@@ -35,6 +35,7 @@ parent:
+   sync LeavePresentLock();
+   async NotifyVisibilityUpdated(bool aIsFullyOccluded);
+   async UpdateTransparency(TransparencyMode aMode);
++  sync ClearTransparentWindow();
+   async NotifyClientSizeChanged(LayoutDeviceIntSize aClientSize);
+   async __delete__();
+ 
+diff --git a/widget/windows/RemoteBackbuffer.cpp b/widget/windows/RemoteBackbuffer.cpp
+index 144cb15..210070b 100644
+--- a/widget/windows/RemoteBackbuffer.cpp
++++ b/widget/windows/RemoteBackbuffer.cpp
+@@ -156,6 +156,10 @@ class PresentableSharedImage {
+ 
+   bool PresentToWindow(HWND aWindowHandle,
+                        Span<const IpcSafeRect> aDirtyRects) {
++    if (::GetWindowLongPtrW(aWindowHandle, GWL_EXSTYLE) & WS_EX_LAYERED) {
++      return mBuffer.RedrawTransparentWindow(aWindowHandle);
++    }
++
+     const gfx::IntRect bufferRect(gfx::IntPoint(), mBuffer.Size());
+ 
+     HDC windowDC = ::GetDC(aWindowHandle);
+diff --git a/widget/windows/WinCompositorWidget.h b/widget/windows/WinCompositorWidget.h
+index 6184c10..87575a9 100644
+--- a/widget/windows/WinCompositorWidget.h
++++ b/widget/windows/WinCompositorWidget.h
+@@ -28,6 +28,7 @@ class PlatformCompositorWidgetDelegate : public CompositorWidgetDelegate {
+ 
+   // Transparency handling.
+   virtual void UpdateTransparency(TransparencyMode aMode) = 0;
++  virtual void ClearTransparentWindow() = 0;
+ 
+   // Deliver visibility info
+   virtual void NotifyVisibilityUpdated(bool aIsFullyOccluded) = 0;
+diff --git a/widget/windows/nsWindow.cpp b/widget/windows/nsWindow.cpp
+index a3a85a6..8a76c90 100644
+--- a/widget/windows/nsWindow.cpp
++++ b/widget/windows/nsWindow.cpp
+@@ -1676,8 +1676,15 @@ void nsWindow::Show(bool aState) {
+ #endif  // defined(ACCESSIBILITY)
+   }
+ 
+-  MOZ_ASSERT_IF(mWindowType == WindowType::Popup,
+-                ChooseWindowClass(mWindowType) == kClassNameDropShadow);
++  if (mWindowType == WindowType::Popup) {
++    MOZ_ASSERT(ChooseWindowClass(mWindowType) == kClassNameDropShadow);
++    // WS_EX_COMPOSITED conflicts with the WS_EX_LAYERED style and causes
++    // some popup menus to become invisible.
++    LONG_PTR exStyle = ::GetWindowLongPtrW(mWnd, GWL_EXSTYLE);
++    if (exStyle & WS_EX_LAYERED) {
++      ::SetWindowLongPtrW(mWnd, GWL_EXSTYLE, exStyle & ~WS_EX_COMPOSITED);
++    }
++  }
+ 
+   bool syncInvalidate = false;
+ 
+@@ -1834,6 +1841,13 @@ void nsWindow::Show(bool aState) {
+         }
+       }
+     } else {
++      // Clear contents to avoid ghosting of old content if we display
++      // this window again.
++      if (wasVisible && mTransparencyMode == TransparencyMode::Transparent) {
++        if (mCompositorWidgetDelegate) {
++          mCompositorWidgetDelegate->ClearTransparentWindow();
++        }
++      }
+       if (mWindowType != WindowType::Dialog) {
+         ::ShowWindow(mWnd, SW_HIDE);
+       } else {
+@@ -7430,6 +7444,17 @@ void nsWindow::SetTransparencyMode(TransparencyMode aMode) {
+   }
+ 
+   MOZ_ASSERT(WinUtils::GetTopLevelHWND(mWnd, true) == mWnd);
++  if (IsPopup() || !gfxWindowsPlatform::GetPlatform()->DwmCompositionEnabled()) {
++    // This can probably go away if we make transparent popups report true in
++    // WidgetTypeSupportsAcceleration(). See there for context.
++    LONG_PTR exStyle = ::GetWindowLongPtr(mWnd, GWL_EXSTYLE);
++    if (aMode == TransparencyMode::Transparent) {
++      exStyle |= WS_EX_LAYERED;
++    } else {
++      exStyle &= ~WS_EX_LAYERED;
++    }
++    ::SetWindowLongPtrW(mWnd, GWL_EXSTYLE, exStyle);
++  }
+   MOZ_ASSERT(GetTopLevelWindow(true) == this);
+ 
+   mTransparencyMode = aMode;
+@@ -8233,7 +8258,47 @@ void nsWindow::PickerClosed() {
+   }
+ }
+ 
+-bool nsWindow::WidgetTypeSupportsAcceleration() { return true; }
++bool nsWindow::WidgetTypeSupportsAcceleration() {
++  // We don't currently support using an accelerated layer manager with
++  // transparent windows so don't even try. I'm also not sure if we even
++  // want to support this case. See bug 593471.
++  //
++  // Windows' support for transparent accelerated surfaces isn't great.
++  // Some possible approaches:
++  //  - Readback the data and update it using
++  //  UpdateLayeredWindow/UpdateLayeredWindowIndirect
++  //    This is what WPF does. See
++  //    CD3DDeviceLevel1::PresentWithGDI/CD3DSwapChainWithSwDC in WpfGfx. The
++  //    rationale for not using IDirect3DSurface9::GetDC is explained here:
++  //    https://web.archive.org/web/20160521191104/https://blogs.msdn.microsoft.com/dwayneneed/2008/09/08/transparent-windows-in-wpf/
++  //  - Use D3D11_RESOURCE_MISC_GDI_COMPATIBLE, IDXGISurface1::GetDC(),
++  //    and UpdateLayeredWindowIndirect.
++  //    This is suggested here:
++  //    https://docs.microsoft.com/en-us/archive/msdn-magazine/2009/december/windows-with-c-layered-windows-with-direct2d
++  //    but might have the same problem that IDirect3DSurface9::GetDC has.
++  //  - Creating the window with the WS_EX_NOREDIRECTIONBITMAP flag and use
++  //  DirectComposition.
++  //    Not supported on Win7.
++  //  - Using DwmExtendFrameIntoClientArea with negative margins and something
++  //  to turn off the glass effect.
++  //    This doesn't work when the DWM is not running (Win7)
++  //
++  // Also see bug 1150376, D3D11 composition can cause issues on some devices
++  // on Windows 7 where presentation fails randomly for windows with drop
++  // shadows.
++  if (mTransparencyMode == TransparencyMode::Transparent &&
++      !gfxWindowsPlatform::GetPlatform()->DwmCompositionEnabled()) {
++    return false;
++  }
++  if (IsPopup()) {
++    // This transparency+popup checks go back to bug 1150376 and bug 943204,
++    // but removing it causes reproducible timeouts on automation, see bug
++    // 1891063 comment 11.
++    return mTransparencyMode != TransparencyMode::Transparent &&
++           !DeviceManagerDx::Get()->IsWARP();
++  }
++  return true;
++}
+ 
+ bool nsWindow::DispatchTouchEventFromWMPointer(
+     UINT msg, LPARAM aLParam, const WinPointerInfo& aPointerInfo,
+diff --git a/widget/windows/nsWindowGfx.cpp b/widget/windows/nsWindowGfx.cpp
+index 56f5527..32db626 100644
+--- a/widget/windows/nsWindowGfx.cpp
++++ b/widget/windows/nsWindowGfx.cpp
+@@ -183,6 +183,20 @@ bool nsWindow::OnPaint() {
+   }
+   mLastPaintBounds = mBounds;
+ 
++  // For layered translucent popups all drawing should go to memory DC and no
++  // WM_PAINT messages are normally generated. To support asynchronous painting
++  // we force generation of WM_PAINT messages by invalidating window areas with
++  // RedrawWindow, InvalidateRect or InvalidateRgn function calls.
++  const bool usingMemoryDC =
++      isFallback && isTransparent &&
++      (::GetWindowLongPtrW(mWnd, GWL_EXSTYLE) & WS_EX_LAYERED);
++  const LayoutDeviceIntRect winRect = [&] {
++    RECT r;
++    ::GetWindowRect(mWnd, &r);
++    ::MapWindowPoints(nullptr, mWnd, (LPPOINT)&r, 2);
++    return WinUtils::ToIntRect(r);
++  }();
++
+   RefPtr<nsWindow> strongThis(this);
+   // BeginPaint/EndPaint must be called to make Windows think that invalid
+   // area is painted. Otherwise it will continue sending the same message
+@@ -192,8 +206,14 @@ bool nsWindow::OnPaint() {
+   // [1]:
+   // https://learn.microsoft.com/en-us/windows/win32/gdi/the-wm-paint-message
+   HDC hDC = ::BeginPaint(mWnd, &ps);
+-  auto endPaint = MakeScopeExit([&] {
++  if (usingMemoryDC) {
+     ::EndPaint(mWnd, &ps);
++    hDC = nullptr;
++  }
++  auto endPaint = MakeScopeExit([&] {
++    if (!usingMemoryDC) {
++      ::EndPaint(mWnd, &ps);
++    }
+     mLastPaintEndTime = TimeStamp::Now();
+   });
+ 
+@@ -214,18 +234,22 @@ bool nsWindow::OnPaint() {
+       return false;
+     }
+ 
++    if (usingMemoryDC) {
++      dt->ClearRect(Rect(dt->GetRect()));
++    }
+     fallback.emplace(this, backBuffer, std::move(dt));
+   }
+ 
+-  LayoutDeviceIntRegion region = GetRegionToPaint(ps, hDC);
+-  if (!mClearedRegion.IsEmpty()) {
++  LayoutDeviceIntRegion region = usingMemoryDC ? LayoutDeviceIntRegion{winRect}
++                                             : GetRegionToPaint(ps, hDC);
++  if (!usingMemoryDC && !mClearedRegion.IsEmpty()) {
+     // Don't consider regions that Windows has told us to repaint as clear, even
+     // if we've cleared them before.
+     mClearedRegion.SubOut(region);
+   }
+ 
+   auto ComputeAndClearTranslucentRegion = [&]() {
+-    if (!isTransparent) {
++    if (!isTransparent || usingMemoryDC) {
+       return;
+     }
+     const LayoutDeviceIntRegion translucentRegion = GetTranslucentRegion();
+@@ -263,7 +287,7 @@ bool nsWindow::OnPaint() {
+   // NOTE(emilio): This needs to happen after painting, since the translucent
+   // region is computed from the display list.
+   ComputeAndClearTranslucentRegion();
+-  if (fallback) {
++  if (fallback && !usingMemoryDC) {
+     fallback->Present(hDC, region);
+   }
+ 
+@@ -277,6 +301,13 @@ bool nsWindow::OnPaint() {
+                        (int32_t)mWnd);
+ #endif  // WIDGET_DEBUG_OUTPUT
+ 
++  if (usingMemoryDC && mBasicLayersSurface && !DestroyCalled() &&
++      mBasicLayersSurface->DrawsToMemoryDC()) {
++    fallback->mDt->Flush();
++    fallback.reset();
++    mBasicLayersSurface->RedrawTransparentWindow(backBuffer);
++  }
++
+   if (!isFallback && !gfxEnv::MOZ_DISABLE_FORCE_PRESENT()) {
+     NS_DispatchToMainThread(NewRunnableMethod("nsWindow::ForcePresent", this,
+                                               &nsWindow::ForcePresent));

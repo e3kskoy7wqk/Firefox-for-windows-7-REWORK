@@ -1,0 +1,1 @@
+Bug 2097674 - Remove gfxWindowsSurface. r=gfx-reviewers,aosmond    2026-11-26 17:11:40    2973a28e08d5251b79121c5c40a9ab77d3222b64
