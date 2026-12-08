@@ -1,0 +1,8 @@
+Fix invalid LdrLoadDll output propagation on Windows XP    2026-09-18 12:37:05    6a3ffb8295bfdde77df3ed34dfca911beae9941a
+
+Source: https://github.com/syncguy/r3dfox-gost/commit/6a3ffb8295bfdde77df3ed34dfca911beae9941a
+Adapted to Mozilla Firefox 164.0a1 (84642cd6b003e8de9ed671c1d9e19dc898a91d2b), after the existing REWORK patches.
+
+On physical Windows XP SP3 x86, a failed LdrLoadDll call returned STATUS_DLL_NOT_FOUND (0xC0000135), but the Firefox hook forwarded an invalid non-null local handle to the caller. LoadLibraryExW returned that value, and subsequent image processing caused an access violation. Initialize the local handle, preserve the caller output on NTSTATUS failure, and report a null module handle to ModuleLoadFrame on failure. Preserve the original NTSTATUS and successful-load behavior.
+
+Validation: original Firefox 153 fix built successfully; a later build retaining it passed physical XP startup and browsing. The adapted hunk was checked against the reconstructed Firefox 164 file; no Firefox 164 build or runtime test has been performed.
