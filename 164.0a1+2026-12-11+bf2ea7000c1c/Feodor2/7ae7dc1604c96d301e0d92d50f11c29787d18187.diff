@@ -1,0 +1,285 @@
+diff --git a/security/sandbox/chromium/sandbox/win/src/broker_services.cc b/security/sandbox/chromium/sandbox/win/src/broker_services.cc
+index cd0e29a..2cf93e0 100644
+--- a/security/sandbox/chromium/sandbox/win/src/broker_services.cc
++++ b/security/sandbox/chromium/sandbox/win/src/broker_services.cc
+@@ -559,8 +559,15 @@ ResultCode BrokerServicesBase::PreSpawnTarget(
+   // TODO(crbug.com/1428756) remove all calls to HasJob in follow-up CLs.
+   DCHECK(policy_base->HasJob());
+ 
+-  if (policy_base->HasJob())
++  // On Win10 and later, jobs are associated at process creation time via
++  // PROC_THREAD_ATTRIBUTE_JOB_LIST. That attribute is unsupported on older
++  // Windows, where the process is instead assigned to the job with
++  // AssignProcessToJobObject after it has been created (see
++  // TargetProcess::Create).
++  if (base::win::GetVersion() >= base::win::Version::WIN10 &&
++      policy_base->HasJob()) {
+     startup_info->AddJobToAssociate(policy_base->GetJobHandle());
++  }
+ 
+   if (!startup_info->BuildStartupInformation())
+     return SBOX_ERROR_PROC_THREAD_ATTRIBUTES;
+@@ -593,12 +600,18 @@ void BrokerServicesBase::SpawnTargetAsyncImpl(
+   }
+ 
+   TargetProcess* target_ptr = target.get();
++  // The policy's job object handle (nullptr if the policy has no job). It is
++  // owned by policy_base, which outlives the CreateTarget task through the
++  // FinishSpawnTarget binding below; CreateTarget uses it to assign the
++  // process to the job on Windows versions that don't support
++  // PROC_THREAD_ATTRIBUTE_JOB_LIST.
++  HANDLE job_handle = policy_base->GetJobHandle();
+   broker_services_delegate_->ParallelLaunchPostTaskAndReplyWithResult(
+       FROM_HERE,
+       base::BindOnce(&BrokerServicesBase::CreateTarget, base::Unretained(this),
+                      target_ptr, std::wstring(exe_path),
+                      std::wstring(command_line), std::move(startup_info),
+-                     std::move(env_changes)),
++                     job_handle, std::move(env_changes)),
+       base::BindOnce(&BrokerServicesBase::FinishSpawnTarget,
+                      base::Unretained(this), std::move(policy_base),
+                      std::move(target), std::move(result_callback)));
+@@ -641,6 +654,7 @@ CreateTargetResult BrokerServicesBase::CreateTarget(
+     const std::wstring& exe_path,
+     const std::wstring& command_line,
+     std::unique_ptr<StartupInformationHelper> startup_info,
++    HANDLE job_handle,
+     std::optional<base::EnvironmentMap> env_changes) {
+   // A trace ID for the current scope is generated from the address of a local
+   // variable to ensure uniqueness across threads.
+@@ -652,7 +666,8 @@ CreateTargetResult BrokerServicesBase::CreateTarget(
+   CreateTargetResult result;
+   result.result_code = target->Create(
+       exe_path.c_str(), command_line.c_str(), std::move(startup_info),
+-      &result.process_info, std::move(env_changes), &result.last_error);
++      job_handle, &result.process_info, std::move(env_changes),
++      &result.last_error);
+ 
+   broker_services_delegate_->AfterTargetProcessCreateOnCreationThread(
+       trace_id, result.process_info.process_id());
+diff --git a/security/sandbox/chromium/sandbox/win/src/broker_services.h b/security/sandbox/chromium/sandbox/win/src/broker_services.h
+index 9bf6840..8cbc595 100644
+--- a/security/sandbox/chromium/sandbox/win/src/broker_services.h
++++ b/security/sandbox/chromium/sandbox/win/src/broker_services.h
+@@ -102,6 +102,9 @@ class BrokerServicesBase final : public BrokerServices,
+       const std::wstring& exe_path,
+       const std::wstring& command_line,
+       std::unique_ptr<StartupInformationHelper> startup_info,
++      // job_handle is the policy's job object (nullptr if the policy has no
++      // job); it is owned by the PolicyBase held by the reply task.
++      HANDLE job_handle,
+       std::optional<base::EnvironmentMap> env_changes);
+ 
+   // Helper for initializing `startup_info` and `target` for CreateTarget.
+diff --git a/security/sandbox/chromium/sandbox/win/src/job.cc b/security/sandbox/chromium/sandbox/win/src/job.cc
+index d5e230719a210..36c28b20205ac 100644
+--- a/security/sandbox/chromium/sandbox/win/src/job.cc
++++ b/security/sandbox/chromium/sandbox/win/src/job.cc
+@@ -14,17 +14,20 @@
+ 
+ namespace sandbox {
+ 
+-Job::Job() = default;
+-Job::~Job() = default;
++Job::Job() : job_handle_(nullptr) {}
++
++Job::~Job() {}
+ 
+ DWORD Job::Init(JobLevel security_level,
++                const wchar_t* job_name,
+                 DWORD ui_exceptions,
+                 size_t memory_limit) {
+-  if (job_handle_.is_valid())
++  if (job_handle_.is_valid())
+     return ERROR_ALREADY_INITIALIZED;
+ 
+-  job_handle_.Set(::CreateJobObject(nullptr, nullptr));
+-  if (!job_handle_.is_valid())
++  job_handle_.Set(::CreateJobObject(nullptr,  // No security attribute
++                                    job_name));
++  if (!job_handle_.is_valid())
+     return ::GetLastError();
+ 
+   JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {};
+@@ -87,20 +90,42 @@ DWORD Job::Init(JobLevel security_level,
+ }
+ 
+ bool Job::IsValid() {
+-  return job_handle_.is_valid();
++  return job_handle_.is_valid();
+ }
+ 
+ HANDLE Job::GetHandle() {
+-  return job_handle_.get();
++  return job_handle_.Get();
++}
++
++DWORD Job::UserHandleGrantAccess(HANDLE handle) {
++  if (!job_handle_.is_valid())
++    return ERROR_NO_DATA;
++
++  if (!::UserHandleGrantAccess(handle, job_handle_.Get(),
++                               true)) {  // Access allowed.
++    return ::GetLastError();
++  }
++
++  return ERROR_SUCCESS;
++}
++
++DWORD Job::AssignProcessToJob(HANDLE process_handle) {
++  if (!job_handle_.is_valid())
++    return ERROR_NO_DATA;
++
++  if (!::AssignProcessToJobObject(job_handle_.Get(), process_handle))
++    return ::GetLastError();
++
++  return ERROR_SUCCESS;
+ }
+ 
+ DWORD Job::SetActiveProcessLimit(DWORD processes) {
+   JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {};
+ 
+-  if (!job_handle_.is_valid())
++  if (!job_handle_.is_valid())
+     return ERROR_NO_DATA;
+ 
+-  if (!::QueryInformationJobObject(job_handle_.get(),
++  if (!::QueryInformationJobObject(job_handle_.Get(),
+                                    JobObjectExtendedLimitInformation, &jeli,
+                                    sizeof(jeli), nullptr)) {
+     return ::GetLastError();
+@@ -108,7 +133,7 @@ DWORD Job::SetActiveProcessLimit(DWORD processes) {
+   jeli.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+   jeli.BasicLimitInformation.ActiveProcessLimit = processes;
+ 
+-  if (!::SetInformationJobObject(job_handle_.get(),
++  if (!::SetInformationJobObject(job_handle_.Get(),
+                                  JobObjectExtendedLimitInformation, &jeli,
+                                  sizeof(jeli))) {
+     return ::GetLastError();
+diff --git a/security/sandbox/chromium/sandbox/win/src/job.h b/security/sandbox/chromium/sandbox/win/src/job.h
+index 31037e1b7aff7..e4739cf83f4b1 100644
+--- a/security/sandbox/chromium/sandbox/win/src/job.h
++++ b/security/sandbox/chromium/sandbox/win/src/job.h
+@@ -15,7 +15,8 @@ enum class JobLevel;
+ // Handles the creation of job objects based on a security profile.
+ // Sample usage:
+ //   Job job;
+-//   job.Init(JobLevel::kLockdown, 0, 0);
++//   job.Init(JobLevel::kLockdown, nullptr);  //no job name
++//   job.AssignProcessToJob(process_handle);
+ class Job {
+  public:
+   Job();
+@@ -27,12 +28,29 @@ class Job {
+ 
+   // Initializes and creates the job object. The security of the job is based
+   // on the security_level parameter.
++  // job_name can be nullptr if the job is unnamed.
+   // If the chosen profile has too many ui restrictions, you can disable some
+   // by specifying them in the ui_exceptions parameters.
+   // If the function succeeds, the return value is ERROR_SUCCESS. If the
+   // function fails, the return value is the win32 error code corresponding to
+   // the error.
+-  DWORD Init(JobLevel security_level, DWORD ui_exceptions, size_t memory_limit);
++  DWORD Init(JobLevel security_level,
++             const wchar_t* job_name,
++             DWORD ui_exceptions,
++             size_t memory_limit);
++
++  // Assigns the process referenced by process_handle to the job.
++  // If the function succeeds, the return value is ERROR_SUCCESS. If the
++  // function fails, the return value is the win32 error code corresponding to
++  // the error.
++  DWORD AssignProcessToJob(HANDLE process_handle);
++
++  // Grants access to "handle" to the job. All processes in the job can
++  // subsequently recognize and use the handle.
++  // If the function succeeds, the return value is ERROR_SUCCESS. If the
++  // function fails, the return value is the win32 error code corresponding to
++  // the error.
++  DWORD UserHandleGrantAccess(HANDLE handle);
+ 
+   // True if the job has been initialized and has a valid handle.
+   bool IsValid();
+diff --git a/security/sandbox/chromium/sandbox/win/src/restricted_token_utils.cc b/security/sandbox/chromium/sandbox/win/src/restricted_token_utils.cc
+index c02c0931b68d7..8bd608cb96b48 100644
+--- a/security/sandbox/chromium/sandbox/win/src/restricted_token_utils.cc
++++ b/security/sandbox/chromium/sandbox/win/src/restricted_token_utils.cc
+@@ -14,6 +14,7 @@
+ #include "base/win/access_token.h"
+ #include "base/win/security_descriptor.h"
+ #include "base/win/windows_version.h"
++#include "sandbox/win/src/job.h"
+ #include "sandbox/win/src/acl.h"
+ #include "sandbox/win/src/restricted_token.h"
+ #include "sandbox/win/src/sandbox_nt_util.h"
+diff --git a/security/sandbox/chromium/sandbox/win/src/sandbox_policy_base.cc b/security/sandbox/chromium/sandbox/win/src/sandbox_policy_base.cc
+index c93d4212a126c..58c69fde95cc9 100644
+--- a/security/sandbox/chromium/sandbox/win/src/sandbox_policy_base.cc
++++ b/security/sandbox/chromium/sandbox/win/src/sandbox_policy_base.cc
+@@ -493,8 +493,8 @@ ResultCode PolicyBase::InitJob() {
+     return SBOX_ALL_OK;
+ 
+   // Create the Windows job object.
+-  DWORD result = job_.Init(config()->GetJobLevel(), config()->ui_exceptions(),
+-                           config()->memory_limit());
++  DWORD result = job_.Init(config()->GetJobLevel(), nullptr,
++                           config()->ui_exceptions(), config()->memory_limit());
+   if (ERROR_SUCCESS != result)
+     return SBOX_ERROR_CANNOT_INIT_JOB;
+ 
+diff --git a/security/sandbox/chromium/sandbox/win/src/target_process.cc b/security/sandbox/chromium/sandbox/win/src/target_process.cc
+index 9cea973..74e04d7 100644
+--- a/security/sandbox/chromium/sandbox/win/src/target_process.cc
++++ b/security/sandbox/chromium/sandbox/win/src/target_process.cc
+@@ -140,6 +140,7 @@ ResultCode TargetProcess::Create(
+     const wchar_t* exe_path,
+     const wchar_t* command_line,
+     std::unique_ptr<StartupInformationHelper> startup_info_helper,
++    HANDLE job_handle,
+     base::win::ScopedProcessInformation* target_info,
+     std::optional<base::EnvironmentMap> env_changes,
+     DWORD* win_error) {
+@@ -156,6 +156,12 @@
+   DWORD flags =
+       CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS;
+ 
++  if (job_handle && base::win::GetVersion() < base::win::Version::WIN8) {
++    // Windows 8 implements nested jobs, but for older systems we need to
++    // break out of any job we're in to enforce our restrictions.
++    flags |= CREATE_BREAKAWAY_FROM_JOB;
++  }
++
+   if (startup_info->has_extended_startup_info())
+     flags |= EXTENDED_STARTUPINFO_PRESENT;
+ 
+@@ -215,6 +216,16 @@ ResultCode TargetProcess::Create(
+ 
+   base::win::ScopedProcessInformation process_info(temp_process_info);
+ 
++  if (job_handle && !startup_info_helper->HasJobsToAssociate()) {
++    DCHECK(base::win::GetVersion() < base::win::Version::WIN10);
++    if (!::AssignProcessToJobObject(job_handle,
++                                    process_info.process_handle())) {
++      *win_error = ::GetLastError();
++      ::TerminateProcess(process_info.process_handle(), 0);
++      return SBOX_ERROR_ASSIGN_PROCESS_TO_JOB_OBJECT;
++    }
++  }
++
+   // Change the token of the main thread of the new process for the
+   // impersonation token with more rights. This allows the target to start;
+   // otherwise it will crash too early for us to help.
+diff --git a/security/sandbox/chromium/sandbox/win/src/target_process.h b/security/sandbox/chromium/sandbox/win/src/target_process.h
+index da06407..2969c49 100644
+--- a/security/sandbox/chromium/sandbox/win/src/target_process.h
++++ b/security/sandbox/chromium/sandbox/win/src/target_process.h
+@@ -47,6 +47,7 @@ class TargetProcess {
+   ResultCode Create(const wchar_t* exe_path,
+                     const wchar_t* command_line,
+                     std::unique_ptr<StartupInformationHelper> startup_info,
++                    HANDLE job_handle,
+                     base::win::ScopedProcessInformation* target_info,
+                     std::optional<base::EnvironmentMap> env_changes,
+                     DWORD* win_error);

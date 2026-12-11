@@ -1,0 +1,203 @@
+diff --git a/memory/build/Mutex.cpp b/memory/build/Mutex.cpp
+index d024b956eb05..5281a20687d6 100644
+--- a/memory/build/Mutex.cpp
++++ b/memory/build/Mutex.cpp
+@@ -11,7 +11,9 @@
+ bool Mutex::TryLock() {
+   MOZ_ASSERT(mInitialised);
+ 
+-#if defined(XP_WIN) || defined(XP_LINUX)
++#if defined(XP_WIN)
++  return !!TryEnterCriticalSection(mMutex.addr());
++#elif defined(XP_LINUX)
+   return mozilla::detail::MutexImpl::tryLock();
+ #elif defined(XP_DARWIN)
+   return os_unfair_lock_trylock(&mMutex);
+diff --git a/memory/build/Mutex.h b/memory/build/Mutex.h
+index cc737530914c..50cf3d09fc44 100644
+--- a/memory/build/Mutex.h
++++ b/memory/build/Mutex.h
+@@ -16,9 +16,10 @@
+ 
+ #include "mozilla/Assertions.h"
+ #include "mozilla/Attributes.h"
+-#if defined(XP_WIN) || defined(XP_LINUX)
++#if defined(XP_LINUX)
+ #  include "mozilla/PlatformMutex.h"
+ #endif
++#include "mozilla/MaybeStorageBase.h"
+ #include "mozilla/ThreadSafety.h"
+ 
+ #if defined(XP_DARWIN)
+@@ -47,11 +48,14 @@ OS_EXPORT OS_NOTHROW OS_NONNULL_ALL void os_unfair_lock_lock_with_options(
+ // that is constinit, but the mutex won't be initialised, you must still
+ // call Init() before the mutex can be used.
+ struct MOZ_CAPABILITY("mutex") Mutex
+-#if defined(XP_WIN) || defined(XP_LINUX)
++#if defined(XP_LINUX)
+     : private mozilla::detail::MutexImpl
+ #endif
+ {
+-#if defined(XP_DARWIN)
++#if defined(XP_WIN)
++  // MaybeStorageBase provides a constexpr constructor.
++  mozilla::detail::MaybeStorageBase<CRITICAL_SECTION> mMutex;
++#elif defined(XP_DARWIN)
+   os_unfair_lock mMutex = OS_UNFAIR_LOCK_INIT;
+ #elif !defined(XP_WIN) && !defined(XP_LINUX)
+   pthread_mutex_t mMutex = PTHREAD_MUTEX_INITIALIZER;
+@@ -75,7 +79,11 @@ struct MOZ_CAPABILITY("mutex") Mutex
+ #ifdef MOZ_DEBUG
+     mInitialised = true;
+ #endif
+-#if defined(XP_WIN) || defined(XP_LINUX)
++#if defined(XP_WIN)
++    if (!InitializeCriticalSectionAndSpinCount(mMutex.addr(), 5000)) {
++      return false;
++    }
++#elif defined(XP_LINUX)
+     reset();
+     return true;
+ #elif defined(XP_DARWIN)
+@@ -91,7 +99,9 @@ struct MOZ_CAPABILITY("mutex") Mutex
+   inline void Lock() MOZ_CAPABILITY_ACQUIRE() {
+     MOZ_ASSERT(mInitialised);
+ 
+-#if defined(XP_WIN) || defined(XP_LINUX)
++#if defined(XP_WIN)
++    EnterCriticalSection(mMutex.addr());
++#elif defined(XP_LINUX)
+     mozilla::detail::MutexImpl::lock();
+ #elif defined(XP_DARWIN)
+     // We rely on a non-public function to improve performance here.
+@@ -114,7 +124,9 @@ struct MOZ_CAPABILITY("mutex") Mutex
+   inline void Unlock() MOZ_CAPABILITY_RELEASE() {
+     MOZ_ASSERT(mInitialised);
+ 
+-#if defined(XP_WIN) || defined(XP_LINUX)
++#if defined(XP_WIN)
++    LeaveCriticalSection(mMutex.addr());
++#elif defined(XP_LINUX)
+     mozilla::detail::MutexImpl::unlock();
+ #elif defined(XP_DARWIN)
+     os_unfair_lock_unlock(&mMutex);
+@@ -130,9 +142,32 @@ struct MOZ_CAPABILITY("mutex") Mutex
+ };
+ 
+ // Mutex that can be used for static initialization.
++// On Windows, CRITICAL_SECTION requires a function call to be initialized,
++// but for the initialization lock, a static initializer calling the
++// function would be called too late. We need no-function-call
++// initialization, which SRWLock provides.
++// Ideally, we'd use the same type of locks everywhere, but SRWLocks
++// everywhere incur a performance penalty. See bug 1418389.
++#if defined(XP_WIN)
++struct MOZ_CAPABILITY("mutex") StaticMutex {
++  SRWLOCK mMutex = SRWLOCK_INIT;
++
++  constexpr StaticMutex() = default;
++
++  inline void Lock() MOZ_CAPABILITY_ACQUIRE() {
++    AcquireSRWLockExclusive(&mMutex);
++  }
++
++  inline void Unlock() MOZ_CAPABILITY_RELEASE() {
++    ReleaseSRWLockExclusive(&mMutex);
++  }
++};
++
++#else
+ struct MOZ_CAPABILITY("mutex") StaticMutex : public Mutex {
+   constexpr StaticMutex() : Mutex(true) {}
+ };
++#endif
+ 
+ #ifdef XP_WIN
+ typedef DWORD ThreadId;
+diff --git a/memory/replace/logalloc/replay/moz.build b/memory/replace/logalloc/replay/moz.build
+index 1a85678e3e1c..08e1e9d80def 100644
+--- a/memory/replace/logalloc/replay/moz.build
++++ b/memory/replace/logalloc/replay/moz.build
+@@ -15,8 +15,6 @@ SOURCES += [
+ 
+ if CONFIG["OS_TARGET"] == "WINNT":
+     SOURCES += [
+-        "/mozglue/misc/Futex_windows.cpp",
+-        "/mozglue/misc/Mutex_futex.cpp",
+         "/mozglue/misc/ProcessType.cpp",
+     ]
+ elif CONFIG["OS_ARCH"] == "Linux":
+@@ -43,7 +41,6 @@ if CONFIG["OS_ARCH"] == "WINNT":
+     OS_LIBS += [
+         "advapi32",
+         "dbghelp",
+-        "synchronization",
+     ]
+ 
+ if CONFIG["MOZ_LINKER"] and CONFIG["MOZ_WIDGET_TOOLKIT"] == "android":
+diff --git a/mozglue/misc/Mutex_futex.cpp b/mozglue/misc/Mutex_futex.cpp
+index f7d8b3948365..d351b354e7f4 100644
+--- a/mozglue/misc/Mutex_futex.cpp
++++ b/mozglue/misc/Mutex_futex.cpp
+@@ -73,6 +73,9 @@ MOZ_COLD void LockContended(mozilla::SmallFutex& aFutex) {
+ mozilla::detail::MutexImpl::MutexImpl() { __tsan_mutex_create(this, 0); }
+ mozilla::detail::MutexImpl::~MutexImpl() { __tsan_mutex_destroy(this, 0); }
+ #else
++#  if defined(XP_WIN)
++mozilla::detail::MutexImpl::MutexImpl() = default;
++#  endif
+ static_assert(std::is_trivially_destructible_v<mozilla::detail::MutexImpl>);
+ #endif
+ 
+diff --git a/mozglue/misc/PlatformMutex.h b/mozglue/misc/PlatformMutex.h
+index 091f86f5ebde..892cb2146849 100644
+--- a/mozglue/misc/PlatformMutex.h
++++ b/mozglue/misc/PlatformMutex.h
+@@ -25,11 +25,14 @@ class ConditionVariableImpl;
+ 
+ class MutexImpl {
+  public:
+-#if (defined(XP_WIN) || defined(XP_LINUX)) && !defined(MOZ_TSAN)
++#if defined(XP_LINUX) && !defined(MOZ_TSAN)
+   constexpr MutexImpl() = default;
+-  ~MutexImpl() = default;
+ #else
+   explicit MFBT_API MutexImpl();
++#endif
++#if (defined(XP_WIN) || defined(XP_LINUX)) && !defined(MOZ_TSAN)
++  ~MutexImpl() = default;
++#else
+   MFBT_API ~MutexImpl();
+ #endif
+ 
+@@ -46,7 +49,7 @@ class MutexImpl {
+   // through the PLT.
+   MFBT_API bool tryLock();
+ 
+-#if defined(XP_WIN) || defined(XP_LINUX)
++#if defined(XP_LINUX)
+   void reset() { mFutex.mValue.store(0, std::memory_order_relaxed); }
+ #endif
+ 
+@@ -56,8 +59,6 @@ class MutexImpl {
+ 
+ #if defined(XP_WIN) || defined(XP_LINUX)
+   SmallFutex mFutex;
+-  static_assert(std::atomic<uint8_t>::is_always_lock_free);
+-  static_assert(sizeof(std::atomic<uint8_t>) == sizeof(uint8_t));
+ #elif !defined(__wasi__)
+   pthread_mutex_t mMutex;
+ #endif
+diff --git a/xpcom/base/nsTraceRefcnt.cpp b/xpcom/base/nsTraceRefcnt.cpp
+index ecc3f8c76a54..6193820fe36d 100644
+--- a/xpcom/base/nsTraceRefcnt.cpp
++++ b/xpcom/base/nsTraceRefcnt.cpp
+@@ -76,7 +76,7 @@ class MOZ_CAPABILITY("mutex") TraceLogMutex
+   }
+ };
+ 
+-MOZ_GLOBINIT static TraceLogMutex gTraceLog;
++MOZ_RUNINIT static TraceLogMutex gTraceLog;
+ 
+ class MOZ_RAII AutoTraceLogLock {
+  public:

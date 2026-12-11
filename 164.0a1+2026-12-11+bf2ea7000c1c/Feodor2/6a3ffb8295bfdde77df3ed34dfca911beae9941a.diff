@@ -1,0 +1,39 @@
+From 6a3ffb8295bfdde77df3ed34dfca911beae9941a Mon Sep 17 00:00:00 2001
+From: syncguy <59107280+syncguy@users.noreply.github.com>
+Date: Fri, 18 Sep 2026 19:37:05 +0700
+Subject: [PATCH] fix(xp): sanitize failed LdrLoadDll output
+
+Source: https://github.com/syncguy/r3dfox-gost/commit/6a3ffb8295bfdde77df3ed34dfca911beae9941a
+Adapted to Mozilla Firefox 164.0a1 (84642cd6b003e8de9ed671c1d9e19dc898a91d2b), after the existing REWORK patches.
+
+On physical Windows XP SP3 x86, a failed LdrLoadDll call returned STATUS_DLL_NOT_FOUND (0xC0000135), but the Firefox hook forwarded an invalid non-null local handle to the caller. LoadLibraryExW returned that value, and subsequent image processing caused an access violation. Initialize the local handle, preserve the caller output on NTSTATUS failure, and report a null module handle to ModuleLoadFrame on failure. Preserve the original NTSTATUS and successful-load behavior.
+
+Validation: original Firefox 153 fix built successfully; a later build retaining it passed physical XP startup and browsing. The adapted hunk was checked against the reconstructed Firefox 164 file; no Firefox 164 build or runtime test has been performed.
+
+---
+ toolkit/xre/dllservices/mozglue/WindowsDllBlocklist.cpp | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/toolkit/xre/dllservices/mozglue/WindowsDllBlocklist.cpp b/toolkit/xre/dllservices/mozglue/WindowsDllBlocklist.cpp
+index 404de129f32d6..d72d0267116f1 100644
+--- a/toolkit/xre/dllservices/mozglue/WindowsDllBlocklist.cpp
++++ b/toolkit/xre/dllservices/mozglue/WindowsDllBlocklist.cpp
+@@ -557,15 +557,15 @@ static NTSTATUS NTAPI patched_LdrLoadDll(PWCHAR filePath, PULONG flags,
+   glue::ModuleLoadFrame loadFrame(moduleFileName);
+ 
+   NTSTATUS ret;
+-  HANDLE myHandle;
++  HANDLE myHandle = nullptr;
+ 
+   ret = stub_LdrLoadDll(filePath, flags, moduleFileName, &myHandle);
+ 
+-  if (handle) {
++  if (ret >= 0 && handle) {
+     *handle = myHandle;
+   }
+ 
+-  loadFrame.SetLoadStatus(ret, myHandle);
++  loadFrame.SetLoadStatus(ret, ret >= 0 ? myHandle : nullptr);
+ 
+   return ret;
+ }

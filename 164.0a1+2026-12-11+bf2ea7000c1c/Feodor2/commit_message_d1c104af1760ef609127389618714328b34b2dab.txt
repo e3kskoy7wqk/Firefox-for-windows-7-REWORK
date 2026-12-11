@@ -1,0 +1,1 @@
+Bug 2099182 - Use futexes for rwlock. r=nika,xpcom-reviewers    2026-12-01 20:08:55    d1c104af1760ef609127389618714328b34b2dab

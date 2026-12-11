@@ -1,0 +1,1 @@
+Fix invalid LdrLoadDll output propagation on Windows XP    2026-09-18 12:37:05    6a3ffb8295bfdde77df3ed34dfca911beae9941a

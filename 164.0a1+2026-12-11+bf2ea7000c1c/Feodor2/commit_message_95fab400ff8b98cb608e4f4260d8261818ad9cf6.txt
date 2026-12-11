@@ -1,0 +1,1 @@
+Bug 2058017 - Backport win11 UILIMIT_HANDLES fix. r=yjuglaret,sandbox-reviewers,sotaro    2026-09-04 20:08:17    95fab400ff8b98cb608e4f4260d8261818ad9cf6

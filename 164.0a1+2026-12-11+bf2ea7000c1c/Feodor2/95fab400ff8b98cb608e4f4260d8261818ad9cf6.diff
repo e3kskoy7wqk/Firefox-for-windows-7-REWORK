@@ -1,0 +1,113 @@
+diff --git a/gfx/layers/wr/WebRenderBridgeParent.cpp b/gfx/layers/wr/WebRenderBridgeParent.cpp
+--- a/gfx/layers/wr/WebRenderBridgeParent.cpp
++++ b/gfx/layers/wr/WebRenderBridgeParent.cpp
+@@ -3,6 +3,10 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "mozilla/layers/WebRenderBridgeParent.h"
++
++#ifdef XP_WIN
++#  include "mozilla/WindowsVersion.h"
++#endif
+ 
+ #include "CompositableHost.h"
+ #include "GLContext.h"
+@@ -1468,6 +1472,14 @@
+     LayoutDeviceIntSize widgetSize = mWidget->GetClientSize();
+     LayoutDeviceIntRect rect =
+         LayoutDeviceIntRect(LayoutDeviceIntPoint(), widgetSize);
++#ifdef XP_WIN
++    // The trusted root transaction already carries the client rect. Legacy
++    // USER32 can reject the same HWND in a sandboxed GPU process.
++    if (widgetSize.IsEmpty() && XRE_IsGPUProcess() && !IsWin10OrLater() &&
++        mWidget->GetCompositorOptions().UseSoftwareWebRender()) {
++      rect = LayoutDeviceIntRect::Round(aRect);
++    }
++#endif
+     aTxn.SetDocumentView(rect);
+   }
+ 
+diff --git a/gfx/webrender_bindings/RenderCompositorSWGL.cpp b/gfx/webrender_bindings/RenderCompositorSWGL.cpp
+--- a/gfx/webrender_bindings/RenderCompositorSWGL.cpp
++++ b/gfx/webrender_bindings/RenderCompositorSWGL.cpp
+@@ -3,6 +3,11 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "RenderCompositorSWGL.h"
++
++#ifdef XP_WIN
++#  include "mozilla/WindowsVersion.h"
++#  include "nsXULAppAPI.h"
++#endif
+ 
+ #include "mozilla/gfx/Logging.h"
+ #include "mozilla/widget/CompositorWidget.h"
+@@ -56,6 +61,17 @@
+ 
+ bool RenderCompositorSWGL::BeginFrame() {
+   mRenderWidgetSize = Some(mWidget->GetClientSize());
++#ifdef XP_WIN
++  if (mRenderWidgetSize->IsEmpty() && XRE_IsGPUProcess() && !IsWin10OrLater() &&
++      mWidget->AsWindows()) {
++    // The Windows remote backbuffer is sized by the HWND owner. Query it on
++    // the renderer thread, not from the compositor thread. Nothing is drawn.
++    RefPtr<DrawTarget> dt = mWidget->StartRemoteDrawingInRegion({});
++    if (dt) {
++      mRenderWidgetSize = Some(LayoutDeviceIntSize::FromUnknownSize(dt->GetSize()));
++    }
++  }
++#endif
+ #ifdef MOZ_WIDGET_GTK
+   if (mLastRenderWidgetSize != mRenderWidgetSize.value()) {
+     mLastRenderWidgetSize = mRenderWidgetSize.value();
+diff --git a/mozglue/misc/WindowsUserHandleValidation.h b/mozglue/misc/WindowsUserHandleValidation.h
+--- a/mozglue/misc/WindowsUserHandleValidation.h
++++ b/mozglue/misc/WindowsUserHandleValidation.h
+@@ -11,6 +11,7 @@
+ #include <winternl.h>
+ 
+ #include "mozilla/Assertions.h"
++#include "mozilla/WindowsVersion.h"
+ 
+ namespace mozilla {
+ 
+@@ -90,6 +91,10 @@
+     MOZ_CRASH("Failed to convert to GUI Thread.");
+   }
+ 
++  // The Win10 WOW64 TEB calculation is not a pre-10 ABI.
++  if (!IsWin10OrLater()) {
++    return;
++  }
+   auto& userFlags = GetWin32UserFlagsFromTeb();
+   userFlags &= ~kValidateHandlesFlag;
+ }
+diff --git a/gfx/webrender_bindings/RenderCompositorSWGL.cpp b/gfx/webrender_bindings/RenderCompositorSWGL.cpp
+--- a/gfx/webrender_bindings/RenderCompositorSWGL.cpp
++++ b/gfx/webrender_bindings/RenderCompositorSWGL.cpp
+@@ -6,6 +6,7 @@
+
+ #ifdef XP_WIN
+ #  include "mozilla/WindowsVersion.h"
++#  include "mozilla/widget/WinCompositorWidget.h"
+ #  include "nsXULAppAPI.h"
+ #endif
+
+@@ -165,6 +166,17 @@ bool RenderCompositorSWGL::AllocateMappedBuffer(
+   }
+
+   LayoutDeviceIntRegion clear = mWidget->GetTransparentRegion();
++#ifdef XP_WIN
++  if (clear.IsEmpty() && XRE_IsGPUProcess() && !IsWin10OrLater()) {
++    auto* winWidget = mWidget->AsWindows();
++    if (winWidget &&
++        winWidget->TransparencyModeIs(
++            widget::TransparencyMode::BorderlessGlass)) {
++      // GetClientRect can fail here even though BeginFrame sized the backbuffer.
++      clear = LayoutDeviceIntRect(LayoutDeviceIntPoint(), GetBufferSize());
++    }
++  }
++#endif
+   clear.AndWith(mDirtyRegion);
+   clear.SubOut(opaque);
+   for (auto iter = clear.RectIter(); !iter.Done(); iter.Next()) {

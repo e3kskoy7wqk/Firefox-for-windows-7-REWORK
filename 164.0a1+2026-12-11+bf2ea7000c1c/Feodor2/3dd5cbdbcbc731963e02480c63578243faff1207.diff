@@ -1,0 +1,52 @@
+diff --git a/security/sandbox/win/src/sandboxbroker/sandboxBroker.cpp b/security/sandbox/win/src/sandboxbroker/sandboxBroker.cpp
+index d25bcd682a95..cd0011f69056 100644
+--- a/security/sandbox/win/src/sandboxbroker/sandboxBroker.cpp
++++ b/security/sandbox/win/src/sandboxbroker/sandboxBroker.cpp
+@@ -2471,13 +2471,32 @@ static const nsString& GetUniquePackageSuffix() {
+ 
+ /* static */
+ bool SandboxBroker::GetMFCDMAppContainerTempDir(nsAString& aPath) {
++typedef decltype(::CreateAppContainerProfile) CreateAppContainerProfileFunc;
++
++typedef decltype(::DeriveAppContainerSidFromAppContainerName)
++    DeriveAppContainerSidFromAppContainerNameFunc;
++
++typedef decltype(::DeleteAppContainerProfile) DeleteAppContainerProfileFunc;
++
++typedef decltype(::GetAppContainerFolderPath) GetAppContainerFolderPathFunc;
++
++typedef decltype(
++    ::GetAppContainerRegistryLocation) GetAppContainerRegistryLocationFunc;
++
+   const nsString& suffix = GetUniquePackageSuffix();
+   if (suffix.IsEmpty()) {
+     return false;
+   }
+   nsAutoString packageName(kMFCDMPackagePrefix + suffix);
+   UniqueSidPtr sid;
+-  if (FAILED(::DeriveAppContainerSidFromAppContainerName(
++  static auto derive_app_container_sid =
++      reinterpret_cast<DeriveAppContainerSidFromAppContainerNameFunc*>(
++          GetProcAddress(GetModuleHandle(L"userenv"),
++                         "DeriveAppContainerSidFromAppContainerName"));
++  if (!derive_app_container_sid)
++    return false;
++
++  if (FAILED(derive_app_container_sid(
+           packageName.get(), getter_Transfers(sid)))) {
+     return false;
+   }
+@@ -2487,7 +2506,12 @@ bool SandboxBroker::GetMFCDMAppContainerTempDir(nsAString& aPath) {
+   }
+   // Fails if no MediaFoundation CDM process of this installation ever ran.
+   std::unique_ptr<wchar_t, CoTaskMemFreeDeleter> folder;
+-  if (FAILED(::GetAppContainerFolderPath(sidString.get(),
++  static GetAppContainerFolderPathFunc* get_app_container_folder_path =
++      reinterpret_cast<GetAppContainerFolderPathFunc*>(GetProcAddress(
++          GetModuleHandle(L"userenv"), "GetAppContainerFolderPath"));
++  if (!get_app_container_folder_path)
++    return false;
++  if (FAILED(get_app_container_folder_path(sidString.get(),
+                                          getter_Transfers(folder)))) {
+     return false;
+   }
