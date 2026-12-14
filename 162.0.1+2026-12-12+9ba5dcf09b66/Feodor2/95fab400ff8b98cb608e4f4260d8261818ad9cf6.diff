@@ -1,0 +1,18 @@
+diff --git a/security/sandbox/win/src/sandboxbroker/sandboxBroker.cpp b/security/sandbox/win/src/sandboxbroker/sandboxBroker.cpp
+--- a/security/sandbox/win/src/sandboxbroker/sandboxBroker.cpp
++++ b/security/sandbox/win/src/sandboxbroker/sandboxBroker.cpp
+@@ -3016,6 +3016,14 @@
+       JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS | JOB_OBJECT_UILIMIT_DESKTOP |
+       JOB_OBJECT_UILIMIT_EXITWINDOWS | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS |
+       JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_GLOBALATOMS;
++#if defined(_M_IX86) || defined(__i386__)
++  if (!IsWin10OrLater()) {
++    // On legacy Windows, even clipboard-only job restrictions can prevent
++    // a 32-bit GPU process from querying the browser window's client rect.
++    uiExceptions |= JOB_OBJECT_UILIMIT_READCLIPBOARD |
++                    JOB_OBJECT_UILIMIT_WRITECLIPBOARD;
++  }
++#endif
+   if (StaticPrefs::security_sandbox_gpu_disable_job_uilimits()) {
+     uiExceptions |= JOB_OBJECT_UILIMIT_ALL;
+   }

@@ -1,0 +1,13 @@
+diff --git a/modules/libpref/init/StaticPrefList.yaml b/modules/libpref/init/StaticPrefList.yaml
+index f0864ad57730..6180b9d9f04d 100644
+--- a/modules/libpref/init/StaticPrefList.yaml
++++ b/modules/libpref/init/StaticPrefList.yaml
+@@ -18874,7 +18875,7 @@
+ # * 3: Use both. (Never a default; not well-tested.)
+ - name: widget.windows.fullscreen_marking_method
+   type: RelaxedAtomicUint32
+-  value: 2
++  value: 0
+   mirror: always
+ 
+ # Whether to always set "NonRudeHWND" on non-fullscreen visible windows,
