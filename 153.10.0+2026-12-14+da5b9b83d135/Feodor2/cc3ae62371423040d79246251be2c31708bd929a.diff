@@ -1,0 +1,164 @@
+diff --git a/toolkit/themes/shared/design-system/dist/semantic-categories.mjs b/toolkit/themes/shared/design-system/dist/semantic-categories.mjs
+index b0e29394b64c1bd83a187f9f9735cae5248cccdc..c50b2191526c0bdd29f1aed298d9002c3a03b0b8 100644
+--- a/toolkit/themes/shared/design-system/dist/semantic-categories.mjs
++++ b/toolkit/themes/shared/design-system/dist/semantic-categories.mjs
+@@ -466,10 +466,19 @@ export const tokensTable = {
+     },
+     {
+       value: {
+-        light: "rgba(0, 0, 0, 0.05)",
+-        dark: "var(--color-black-alpha-30)",
++        light: "rgb(240, 240, 244)",
++        dark: "rgb(28, 27, 34)",
++        nativeTheme: "light-dark(rgba(0, 0, 0, 0.05), var(--color-black-alpha-30))",
+         prefersContrast: "Field",
+-        default: "light-dark(rgba(0, 0, 0, 0.05), var(--color-black-alpha-30))",
++        platform: {
++          default: "light-dark(rgba(0, 0, 0, 0.05), var(--color-black-alpha-30))",
++          browserTheme: {
++            light: "rgb(240, 240, 244)",
++            dark: "rgb(28, 27, 34)",
++            default: "light-dark(rgb(240, 240, 244), rgb(28, 27, 34))",
++          },
++        },
++        default: "light-dark(rgb(240, 240, 244), rgb(28, 27, 34))",
+       },
+       name: "--toolbar-field-background-color",
+     },
+@@ -4287,10 +4296,19 @@ export const variableLookupTable = {
+     prefersContrast: "var(--focus-outline-color)",
+   },
+   "toolbar-field-background-color": {
+-    light: "rgba(0, 0, 0, 0.05)",
+-    dark: "var(--color-black-alpha-30)",
++    light: "rgb(240, 240, 244)",
++    dark: "rgb(28, 27, 34)",
++    nativeTheme: "light-dark(rgba(0, 0, 0, 0.05), var(--color-black-alpha-30))",
+     prefersContrast: "Field",
+-    default: "light-dark(rgba(0, 0, 0, 0.05), var(--color-black-alpha-30))",
++    platform: {
++      default: "light-dark(rgba(0, 0, 0, 0.05), var(--color-black-alpha-30))",
++      browserTheme: {
++        light: "rgb(240, 240, 244)",
++        dark: "rgb(28, 27, 34)",
++        default: "light-dark(rgb(240, 240, 244), rgb(28, 27, 34))",
++      },
++    },
++    default: "light-dark(rgb(240, 240, 244), rgb(28, 27, 34))",
+   },
+   "toolbar-field-background-color-focus": {
+     light: "var(--color-white)",
+diff --git a/toolkit/themes/shared/design-system/dist/tokens-figma-theme.json b/toolkit/themes/shared/design-system/dist/tokens-figma-theme.json
+index 8b6111a9506920e5ebce082d5d9131ef5973dda1..34cfb62f5dc8fd526b6bddc84a9085abce0a0642 100644
+--- a/toolkit/themes/shared/design-system/dist/tokens-figma-theme.json
++++ b/toolkit/themes/shared/design-system/dist/tokens-figma-theme.json
+@@ -920,8 +920,8 @@
+     "forcedColors": "{Theme$focus/outline/color}"
+   },
+   "toolbar/field/background/color": {
+-    "light": "rgba(0, 0, 0, 0.05)",
+-    "dark": "{Colors$color/black/alpha/30}",
++    "light": "rgb(240, 240, 244)",
++    "dark": "rgb(28, 27, 34)",
+     "forcedColors": "{HCM Theme$Field}"
+   },
+   "toolbar/field/background/color/focus": {
+diff --git a/toolkit/themes/shared/design-system/dist/tokens-platform.css b/toolkit/themes/shared/design-system/dist/tokens-platform.css
+index 7bec8786b28645e1d144f01c37c42c7cd7237e57..cdbfd375ecd281c42dd30ecc6534c28047e7e054 100644
+--- a/toolkit/themes/shared/design-system/dist/tokens-platform.css
++++ b/toolkit/themes/shared/design-system/dist/tokens-platform.css
+@@ -77,6 +77,7 @@
+ 
+     /** toolbar **/
+     --toolbar-background-color: color-mix(in srgb, -moz-dialog 85%, var(--color-white));
++    --toolbar-field-background-color: light-dark(rgba(0, 0, 0, 0.05), var(--color-black-alpha-30));
+     --toolbar-field-background-color-focus: Field;
+     --toolbar-field-text-color: inherit;
+     --toolbar-field-text-color-focus: FieldText;
+@@ -139,6 +140,7 @@
+ 
+       /** toolbar **/
+       --toolbar-background-color: light-dark(#f9f9fb, rgb(43, 42, 51));
++      --toolbar-field-background-color: light-dark(rgb(240, 240, 244), rgb(28, 27, 34));
+       --toolbar-field-background-color-focus: light-dark(var(--color-white), rgb(66, 65, 77));
+       --toolbar-field-text-color: light-dark(var(--color-gray-100), var(--color-gray-0));
+       --toolbar-field-text-color-focus: light-dark(var(--color-black), var(--color-gray-0));
+diff --git a/toolkit/themes/shared/design-system/dist/tokens-shared.css b/toolkit/themes/shared/design-system/dist/tokens-shared.css
+index 15c0d98a18b4f19e7f2e03d2b78066b0353f416a..4d51232370e866526106b42625a50129381b68b5 100644
+--- a/toolkit/themes/shared/design-system/dist/tokens-shared.css
++++ b/toolkit/themes/shared/design-system/dist/tokens-shared.css
+@@ -496,7 +496,7 @@
+ 
+     /** toolbar **/
+     --toolbar-background-color: light-dark(#f9f9fb, rgb(43, 42, 51));
+-    --toolbar-field-background-color: light-dark(rgba(0, 0, 0, 0.05), var(--color-black-alpha-30));
++    --toolbar-field-background-color: light-dark(rgb(240, 240, 244), rgb(28, 27, 34));
+     --toolbar-field-background-color-focus: light-dark(var(--color-white), rgb(66, 65, 77));
+     --toolbar-field-border-color: var(--border-color-transparent);
+     --toolbar-field-border-color-focus: color-mix(in srgb, var(--focus-outline-color) 50%, transparent);
+diff --git a/toolkit/themes/shared/design-system/dist/tokens-table.mjs b/toolkit/themes/shared/design-system/dist/tokens-table.mjs
+index c1c2e39e9d974e4a4e34938975fb12f8d2f0077f..5e77744e2be15019404e34e588ccff6494242fa1 100644
+--- a/toolkit/themes/shared/design-system/dist/tokens-table.mjs
++++ b/toolkit/themes/shared/design-system/dist/tokens-table.mjs
+@@ -450,10 +450,19 @@ export const tokensTable = {
+     },
+     {
+       value: {
+-        light: "rgba(0, 0, 0, 0.05)",
+-        dark: "var(--color-black-alpha-30)",
++        light: "rgb(240, 240, 244)",
++        dark: "rgb(28, 27, 34)",
++        nativeTheme: "light-dark(rgba(0, 0, 0, 0.05), var(--color-black-alpha-30))",
+         prefersContrast: "Field",
+-        default: "light-dark(rgba(0, 0, 0, 0.05), var(--color-black-alpha-30))",
++        platform: {
++          default: "light-dark(rgba(0, 0, 0, 0.05), var(--color-black-alpha-30))",
++          browserTheme: {
++            light: "rgb(240, 240, 244)",
++            dark: "rgb(28, 27, 34)",
++            default: "light-dark(rgb(240, 240, 244), rgb(28, 27, 34))",
++          },
++        },
++        default: "light-dark(rgb(240, 240, 244), rgb(28, 27, 34))",
+       },
+       name: "--toolbar-field-background-color",
+     },
+@@ -4289,10 +4298,19 @@ export const variableLookupTable = {
+     prefersContrast: "var(--focus-outline-color)",
+   },
+   "toolbar-field-background-color": {
+-    light: "rgba(0, 0, 0, 0.05)",
+-    dark: "var(--color-black-alpha-30)",
++    light: "rgb(240, 240, 244)",
++    dark: "rgb(28, 27, 34)",
++    nativeTheme: "light-dark(rgba(0, 0, 0, 0.05), var(--color-black-alpha-30))",
+     prefersContrast: "Field",
+-    default: "light-dark(rgba(0, 0, 0, 0.05), var(--color-black-alpha-30))",
++    platform: {
++      default: "light-dark(rgba(0, 0, 0, 0.05), var(--color-black-alpha-30))",
++      browserTheme: {
++        light: "rgb(240, 240, 244)",
++        dark: "rgb(28, 27, 34)",
++        default: "light-dark(rgb(240, 240, 244), rgb(28, 27, 34))",
++      },
++    },
++    default: "light-dark(rgb(240, 240, 244), rgb(28, 27, 34))",
+   },
+   "toolbar-field-background-color-focus": {
+     light: "var(--color-white)",
+diff --git a/toolkit/themes/shared/design-system/src/tokens/components/toolbar.tokens.json b/toolkit/themes/shared/design-system/src/tokens/components/toolbar.tokens.json
+index 32a6af4411ba9e3e7978505648f55e7ecf68415b..019aea8bb48fcb63430cb62dd3edf01c3aa36d45 100644
+--- a/toolkit/themes/shared/design-system/src/tokens/components/toolbar.tokens.json
++++ b/toolkit/themes/shared/design-system/src/tokens/components/toolbar.tokens.json
+@@ -25,8 +25,9 @@
+       "color": {
+         "@base": {
+           "value": {
+-            "light": "rgba(0, 0, 0, 0.05)",
+-            "dark": "{color.black.alpha.30}",
++            "light": "rgb(240, 240, 244)",
++            "dark": "rgb(28, 27, 34)",
++            "nativeTheme": "light-dark(rgba(0, 0, 0, 0.05), {color.black.alpha.30})",
+             "prefersContrast": "Field"
+           }
+         },

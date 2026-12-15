@@ -1,0 +1,517 @@
+diff --git a/gfx/thebes/gfxWindowsPlatform.cpp b/gfx/thebes/gfxWindowsPlatform.cpp
+index 3adb40787f4101766d256c226ff8f785d31d706c..dc154e728a71bd087f6bf82e7d2f173222f44d3c 100644
+--- a/gfx/thebes/gfxWindowsPlatform.cpp
++++ b/gfx/thebes/gfxWindowsPlatform.cpp
+@@ -40,6 +40,8 @@
+ #include "mozilla/layers/CanvasChild.h"
+ #include "mozilla/layers/CompositorThread.h"
+ 
++#include "WinUtils.h"
++
+ #include "gfxDWriteFontList.h"
+ #include "gfxDWriteFonts.h"
+ #include "gfxDWriteCommon.h"
+@@ -55,7 +57,6 @@
+ #include "mozilla/gfx/2D.h"
+ #include "mozilla/gfx/gfxVars.h"
+ 
+-#include <dwmapi.h>
+ #include <d3d11.h>
+ #include <d2d1_1.h>
+ 
+@@ -364,7 +365,7 @@ void gfxWindowsPlatform::InitAcceleration() {
+ 
+   if (XRE_IsParentProcess()) {
+     BOOL dwmEnabled = FALSE;
+-    if (FAILED(::DwmIsCompositionEnabled(&dwmEnabled)) || !dwmEnabled) {
++    if (!WinUtils::dwmIsCompositionEnabledPtr || FAILED(WinUtils::dwmIsCompositionEnabledPtr(&dwmEnabled)) || !dwmEnabled) {
+       gfxVars::SetDwmCompositionEnabled(false);
+     } else {
+       gfxVars::SetDwmCompositionEnabled(true);
+@@ -1599,7 +1600,7 @@ class D3DVsyncSource final : public VsyncSource {
+     DWM_TIMING_INFO vblankTime;
+     // Make sure to init the cbSize, otherwise GetCompositionTiming will fail
+     vblankTime.cbSize = sizeof(DWM_TIMING_INFO);
+-    HRESULT hr = DwmGetCompositionTimingInfo(0, &vblankTime);
++    HRESULT hr = WinUtils::dwmGetCompositionTimingInfoPtr(0, &vblankTime);
+     if (SUCCEEDED(hr)) {
+       UNSIGNED_RATIO refreshRate = vblankTime.rateRefresh;
+       // We get the rate in hertz / time, but we want the rate in ms.
+@@ -1676,7 +1677,7 @@ class D3DVsyncSource final : public VsyncSource {
+     // Make sure to init the cbSize, otherwise
+     // GetCompositionTiming will fail
+     vblankTime.cbSize = sizeof(DWM_TIMING_INFO);
+-    HRESULT hr = DwmGetCompositionTimingInfo(0, &vblankTime);
++    HRESULT hr = WinUtils::dwmGetCompositionTimingInfoPtr(0, &vblankTime);
+     if (!SUCCEEDED(hr)) {
+       return vsync;
+     }
+@@ -1781,7 +1782,7 @@ class D3DVsyncSource final : public VsyncSource {
+         // is disabled, WaitForVBlank is the standard since Vista so we should
+         // probably remove this option entirely.
+         AUTO_PROFILER_MARKER_UNTYPED("DwmFlush", GRAPHICS_VSync, {});
+-        hr = DwmFlush();
++        hr = WinUtils::dwmFlushProcPtr();
+       }
+       if (!SUCCEEDED(hr)) {
+         // DWMFlush isn't working, fallback to software vsync.
+diff --git a/toolkit/library/moz.build b/toolkit/library/moz.build
+index 0f2805bc8421d4bb800a5a5012404b72e29f1ac2..9bfedb417005351c63f49cabc42f7fc22ae84e68 100644
+--- a/toolkit/library/moz.build
++++ b/toolkit/library/moz.build
+@@ -360,7 +360,6 @@ if CONFIG["OS_ARCH"] == "WINNT":
+         "shlwapi",
+         "ws2_32",
+         "dnsapi",
+-        "dwmapi",
+         "iphlpapi",
+         "uxtheme",
+         "setupapi",
+diff --git a/widget/windows/OSKTabTipManager.cpp b/widget/windows/OSKTabTipManager.cpp
+index a0f83bd815239d369ade5e417c0b64d6eb9df99e..405b07e5dcbe61d4cb5274c21e84a0da2a24ee62 100644
+--- a/widget/windows/OSKTabTipManager.cpp
++++ b/widget/windows/OSKTabTipManager.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "OSKTabTipManager.h"
+ 
++#include "WinUtils.h"
+ #include "mozilla/Preferences.h"
+ #include "nsDebug.h"
+ #include "mozilla/widget/WinRegistry.h"
+@@ -76,7 +77,7 @@ void OSKTabTipManager::ShowOnScreenKeyboard() {
+             std::wstring(commonProgramFilesPathW6432.data());
+       } else {
+         PWSTR path = nullptr;
+-        HRESULT hres = SHGetKnownFolderPath(FOLDERID_ProgramFilesCommon, 0,
++        HRESULT hres = WinUtils::SHGetKnownFolderPath(FOLDERID_ProgramFilesCommon, 0,
+                                             nullptr, &path);
+         if (FAILED(hres) || !path) {
+           return;
+diff --git a/widget/windows/TaskbarPreview.cpp b/widget/windows/TaskbarPreview.cpp
+index 9db521f5c3a85b980e4f141da90579cf94a714e2..dda6b1ec55135bc337e4f354958afc112405f507 100644
+--- a/widget/windows/TaskbarPreview.cpp
++++ b/widget/windows/TaskbarPreview.cpp
+@@ -141,7 +141,7 @@ TaskbarPreview::Invalidate() {
+   if (!gfxWindowsPlatform::GetPlatform()->DwmCompositionEnabled()) return NS_OK;
+ 
+   HWND previewWindow = PreviewWindow();
+-  return FAILED(DwmInvalidateIconicBitmaps(previewWindow)) ? NS_ERROR_FAILURE
++  return FAILED(WinUtils::dwmInvalidateIconicBitmapsPtr(previewWindow)) ? NS_ERROR_FAILURE
+                                                            : NS_OK;
+ }
+ 
+@@ -274,10 +274,10 @@ WindowHook* TaskbarPreview::GetWindowHook() {
+ 
+ void TaskbarPreview::EnableCustomDrawing(HWND aHWND, bool aEnable) {
+   BOOL enabled = aEnable;
+-  DwmSetWindowAttribute(aHWND, DWMWA_FORCE_ICONIC_REPRESENTATION, &enabled,
++  WinUtils::dwmSetWindowAttributePtr(aHWND, DWMWA_FORCE_ICONIC_REPRESENTATION, &enabled,
+                         sizeof(enabled));
+ 
+-  DwmSetWindowAttribute(aHWND, DWMWA_HAS_ICONIC_BITMAP, &enabled,
++  WinUtils::dwmSetWindowAttributePtr(aHWND, DWMWA_HAS_ICONIC_BITMAP, &enabled,
+                         sizeof(enabled));
+ }
+ 
+@@ -372,10 +372,10 @@ TaskbarPreviewCallback::Done(nsISupports* aCanvas, bool aDrawBorder) {
+   HRESULT hr;
+   if (!mIsThumbnail) {
+     POINT pptClient = {0, 0};
+-    hr = DwmSetIconicLivePreviewBitmap(mPreview->PreviewWindow(), hBitmap,
++    hr = WinUtils::dwmSetIconicLivePreviewBitmapPtr(mPreview->PreviewWindow(), hBitmap,
+                                        &pptClient, flags);
+   } else {
+-    hr = DwmSetIconicThumbnail(mPreview->PreviewWindow(), hBitmap, flags);
++    hr = WinUtils::dwmSetIconicThumbnailPtr(mPreview->PreviewWindow(), hBitmap, flags);
+   }
+   MOZ_ASSERT(SUCCEEDED(hr));
+   (void)hr;
+diff --git a/widget/windows/WinUtils.cpp b/widget/windows/WinUtils.cpp
+index 43f3cdfada254a79b6556a6f8aa53da25b1044ac..6df64200157802954df41008a2d7a47499e4eca3 100644
+--- a/widget/windows/WinUtils.cpp
++++ b/widget/windows/WinUtils.cpp
+@@ -78,6 +78,28 @@ NS_IMPL_ISUPPORTS(AsyncDeleteAllFaviconsFromDisk, nsIRunnable)
+ const char FaviconHelper::kJumpListCacheDir[] = "jumpListCache";
+ const char FaviconHelper::kShortcutCacheDir[] = "shortcutCache";
+ 
++// apis available on vista and up.
++WinUtils::SHCreateItemFromParsingNamePtr WinUtils::sCreateItemFromParsingName = nullptr;
++WinUtils::SHGetKnownFolderPathPtr WinUtils::sGetKnownFolderPath = nullptr;
++
++// We just leak these DLL HMODULEs. There's no point in calling FreeLibrary
++// on them during shutdown anyway.
++static const wchar_t kShellLibraryName[] =  L"shell32.dll";
++static HMODULE sShellDll = nullptr;
++static const wchar_t kDwmLibraryName[] = L"dwmapi.dll";
++static HMODULE sDwmDll = nullptr;
++
++WinUtils::DwmExtendFrameIntoClientAreaProc WinUtils::dwmExtendFrameIntoClientAreaPtr = nullptr;
++WinUtils::DwmIsCompositionEnabledProc WinUtils::dwmIsCompositionEnabledPtr = nullptr;
++WinUtils::DwmSetIconicThumbnailProc WinUtils::dwmSetIconicThumbnailPtr = nullptr;
++WinUtils::DwmSetIconicLivePreviewBitmapProc WinUtils::dwmSetIconicLivePreviewBitmapPtr = nullptr;
++WinUtils::DwmGetWindowAttributeProc WinUtils::dwmGetWindowAttributePtr = nullptr;
++WinUtils::DwmSetWindowAttributeProc WinUtils::dwmSetWindowAttributePtr = nullptr;
++WinUtils::DwmInvalidateIconicBitmapsProc WinUtils::dwmInvalidateIconicBitmapsPtr = nullptr;
++WinUtils::DwmDefWindowProcProc WinUtils::dwmDwmDefWindowProcPtr = nullptr;
++WinUtils::DwmGetCompositionTimingInfoProc WinUtils::dwmGetCompositionTimingInfoPtr = nullptr;
++WinUtils::DwmFlushProc WinUtils::dwmFlushProcPtr = nullptr;
++
+ struct CoTaskMemFreePolicy {
+   void operator()(void* aPtr) { ::CoTaskMemFree(aPtr); }
+ };
+@@ -92,6 +114,23 @@ static GetDpiForWindowProc sGetDpiForWindow = NULL;
+ 
+ /* static */
+ void WinUtils::Initialize() {
++  if (!sDwmDll) {
++    sDwmDll = ::LoadLibraryW(kDwmLibraryName);
++
++    if (sDwmDll) {
++      dwmExtendFrameIntoClientAreaPtr = (DwmExtendFrameIntoClientAreaProc)::GetProcAddress(sDwmDll, "DwmExtendFrameIntoClientArea");
++      dwmIsCompositionEnabledPtr = (DwmIsCompositionEnabledProc)::GetProcAddress(sDwmDll, "DwmIsCompositionEnabled");
++      dwmSetIconicThumbnailPtr = (DwmSetIconicThumbnailProc)::GetProcAddress(sDwmDll, "DwmSetIconicThumbnail");
++      dwmSetIconicLivePreviewBitmapPtr = (DwmSetIconicLivePreviewBitmapProc)::GetProcAddress(sDwmDll, "DwmSetIconicLivePreviewBitmap");
++      dwmGetWindowAttributePtr = (DwmGetWindowAttributeProc)::GetProcAddress(sDwmDll, "DwmGetWindowAttribute");
++      dwmSetWindowAttributePtr = (DwmSetWindowAttributeProc)::GetProcAddress(sDwmDll, "DwmSetWindowAttribute");
++      dwmInvalidateIconicBitmapsPtr = (DwmInvalidateIconicBitmapsProc)::GetProcAddress(sDwmDll, "DwmInvalidateIconicBitmaps");
++      dwmDwmDefWindowProcPtr = (DwmDefWindowProcProc)::GetProcAddress(sDwmDll, "DwmDefWindowProc");
++      dwmGetCompositionTimingInfoPtr = (DwmGetCompositionTimingInfoProc)::GetProcAddress(sDwmDll, "DwmGetCompositionTimingInfo");
++      dwmFlushProcPtr = (DwmFlushProc)::GetProcAddress(sDwmDll, "DwmFlush");
++    }
++  }
++
+   // Dpi-Awareness is not supported with Win32k Lockdown enabled, so we don't
+   // initialize DPI-related members and assert later that nothing accidently
+   // uses these static members
+@@ -696,6 +739,56 @@ MSG WinUtils::InitMSG(UINT aMessage, WPARAM wParam, LPARAM lParam, HWND aWnd) {
+   return msg;
+ }
+ 
++/* static */
++HRESULT
++WinUtils::SHCreateItemFromParsingName(PCWSTR pszPath, IBindCtx *pbc,
++                                      REFIID riid, void **ppv)
++{
++  if (sCreateItemFromParsingName) {
++    return sCreateItemFromParsingName(pszPath, pbc, riid, ppv);
++  }
++
++  if (!sShellDll) {
++    sShellDll = ::LoadLibraryW(kShellLibraryName);
++    if (!sShellDll) {
++      return false;
++    }
++  }
++
++  sCreateItemFromParsingName = (SHCreateItemFromParsingNamePtr)
++    GetProcAddress(sShellDll, "SHCreateItemFromParsingName");
++  if (!sCreateItemFromParsingName)
++    return E_FAIL;
++
++  return sCreateItemFromParsingName(pszPath, pbc, riid, ppv);
++}
++
++/* static */
++HRESULT
++WinUtils::SHGetKnownFolderPath(REFKNOWNFOLDERID rfid,
++                               DWORD dwFlags,
++                               HANDLE hToken,
++                               PWSTR *ppszPath)
++{
++  if (sGetKnownFolderPath) {
++    return sGetKnownFolderPath(rfid, dwFlags, hToken, ppszPath);
++  }
++
++  if (!sShellDll) {
++    sShellDll = ::LoadLibraryW(kShellLibraryName);
++    if (!sShellDll) {
++      return false;
++    }
++  }
++
++  sGetKnownFolderPath = (SHGetKnownFolderPathPtr)
++    GetProcAddress(sShellDll, "SHGetKnownFolderPath");
++  if (!sGetKnownFolderPath)
++    return E_FAIL;
++
++  return sGetKnownFolderPath(rfid, dwFlags, hToken, ppszPath);
++}
++
+ #ifdef MOZ_PLACES
+ NS_IMETHODIMP
+ myDownloadObserver::OnDownloadComplete(nsIDownloader* downloader,
+diff --git a/widget/windows/WinUtils.h b/widget/windows/WinUtils.h
+index f8f1757664b75850c4d55e669ef521538a0e6e86..3d95b0544f6088843915d2657b909b8920349fa3 100644
+--- a/widget/windows/WinUtils.h
++++ b/widget/windows/WinUtils.h
+@@ -413,6 +413,22 @@ class WinUtils {
+ 
+   static bool GetIsMouseFromTouch(EventMessage aEventType);
+ 
++  /**
++   * SHCreateItemFromParsingName() calls native SHCreateItemFromParsingName()
++   * API which is available on Vista and up.
++   */
++  static HRESULT SHCreateItemFromParsingName(PCWSTR pszPath, IBindCtx *pbc,
++                                             REFIID riid, void **ppv);
++
++  /**
++   * SHGetKnownFolderPath() calls native SHGetKnownFolderPath()
++   * API which is available on Vista and up.
++   */
++  static HRESULT SHGetKnownFolderPath(REFKNOWNFOLDERID rfid,
++                                      DWORD dwFlags,
++                                      HANDLE hToken,
++                                      PWSTR *ppszPath);
++
+   /**
+    * ConvertHRGNToRegion converts a Windows HRGN to an LayoutDeviceIntRegion.
+    *
+@@ -494,6 +510,31 @@ class WinUtils {
+    */
+   static bool RunningFromANetworkDrive();
+ 
++  /**
++  * dwmapi.dll function typedefs and declarations
++  */
++  typedef HRESULT (WINAPI*DwmExtendFrameIntoClientAreaProc)(HWND hWnd, const MARGINS *pMarInset);
++  typedef HRESULT (WINAPI*DwmIsCompositionEnabledProc)(BOOL *pfEnabled);
++  typedef HRESULT (WINAPI*DwmSetIconicThumbnailProc)(HWND hWnd, HBITMAP hBitmap, DWORD dwSITFlags);
++  typedef HRESULT (WINAPI*DwmSetIconicLivePreviewBitmapProc)(HWND hWnd, HBITMAP hBitmap, POINT *pptClient, DWORD dwSITFlags);
++  typedef HRESULT (WINAPI*DwmGetWindowAttributeProc)(HWND hWnd, DWORD dwAttribute, LPCVOID pvAttribute, DWORD cbAttribute);
++  typedef HRESULT (WINAPI*DwmSetWindowAttributeProc)(HWND hWnd, DWORD dwAttribute, LPCVOID pvAttribute, DWORD cbAttribute);
++  typedef HRESULT (WINAPI*DwmInvalidateIconicBitmapsProc)(HWND hWnd);
++  typedef HRESULT (WINAPI*DwmDefWindowProcProc)(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam, LRESULT *aRetValue);
++  typedef HRESULT (WINAPI*DwmGetCompositionTimingInfoProc)(HWND hWnd, DWM_TIMING_INFO *info);
++  typedef HRESULT (WINAPI*DwmFlushProc)(void);
++
++  static DwmExtendFrameIntoClientAreaProc dwmExtendFrameIntoClientAreaPtr;
++  static DwmIsCompositionEnabledProc dwmIsCompositionEnabledPtr;
++  static DwmSetIconicThumbnailProc dwmSetIconicThumbnailPtr;
++  static DwmSetIconicLivePreviewBitmapProc dwmSetIconicLivePreviewBitmapPtr;
++  static DwmGetWindowAttributeProc dwmGetWindowAttributePtr;
++  static DwmSetWindowAttributeProc dwmSetWindowAttributePtr;
++  static DwmInvalidateIconicBitmapsProc dwmInvalidateIconicBitmapsPtr;
++  static DwmDefWindowProcProc dwmDwmDefWindowProcPtr;
++  static DwmGetCompositionTimingInfoProc dwmGetCompositionTimingInfoPtr;
++  static DwmFlushProc dwmFlushProcPtr;
++
+   static void Initialize();
+ 
+   static nsresult WriteBitmap(nsIFile* aFile,
+@@ -556,6 +597,17 @@ class WinUtils {
+       nsAString& aPath,
+       PathTransformFlags aFlags = PathTransformFlags::Default);
+ 
++  typedef HRESULT (WINAPI * SHCreateItemFromParsingNamePtr)(PCWSTR pszPath,
++                                                            IBindCtx *pbc,
++                                                            REFIID riid,
++                                                            void **ppv);
++  static SHCreateItemFromParsingNamePtr sCreateItemFromParsingName;
++  typedef HRESULT (WINAPI * SHGetKnownFolderPathPtr)(REFKNOWNFOLDERID rfid,
++                                                     DWORD dwFlags,
++                                                     HANDLE hToken,
++                                                     PWSTR *ppszPath);
++  static SHGetKnownFolderPathPtr sGetKnownFolderPath;
++
+   static const size_t kMaxWhitelistedItems = 3;
+   using WhitelistVec =
+       Vector<std::pair<nsString, nsDependentString>, kMaxWhitelistedItems>;
+diff --git a/widget/windows/WinWindowOcclusionTracker.cpp b/widget/windows/WinWindowOcclusionTracker.cpp
+--- a/widget/windows/WinWindowOcclusionTracker.cpp
++++ b/widget/windows/WinWindowOcclusionTracker.cpp
+@@ -591,12 +591,13 @@
+   // Windows 10 has cloaked windows, windows with WS_VISIBLE attribute but
+   // not displayed. explorer.exe, in particular has one that's the
+   // size of the desktop. It's usually behind Chrome windows in the z-order,
+   // but using a remote desktop can move it up in the z-order. So, ignore them.
+   DWORD reason;
+-  if (SUCCEEDED(::DwmGetWindowAttribute(aHwnd, DWMWA_CLOAKED, &reason,
+-                                        sizeof(reason))) &&
++  if (WinUtils::dwmGetWindowAttributePtr &&
++      SUCCEEDED(WinUtils::dwmGetWindowAttributePtr(aHwnd, DWMWA_CLOAKED,
++                                                   &reason, sizeof(reason))) &&
+       reason != 0) {
+     return false;
+   }
+ 
+   RECT winRect;
+@@ -1430,11 +1430,13 @@
+   // windows and briefly reports them as not on the current desktop with a
+   // real (non-null) GUID -- the existing GUID_NULL workaround below misses
+   // this case.
+   BOOL isCloaked = FALSE;
+-  if (FAILED(::DwmGetWindowAttribute(aHwnd, DWMWA_CLOAKED, &isCloaked,
+-                                     sizeof(isCloaked))) ||
++  if (!WinUtils::dwmGetWindowAttributePtr ||
++      FAILED(WinUtils::dwmGetWindowAttributePtr(aHwnd, DWMWA_CLOAKED,
++                                                &isCloaked,
++                                                sizeof(isCloaked))) ||
+       !isCloaked) {
+     return Some(true);
+   }
+ 
+   if (!mVirtualDesktopManager) {
+diff --git a/widget/windows/filedialog/WinFileDialogCommands.cpp b/widget/windows/filedialog/WinFileDialogCommands.cpp
+index eccc0f30e12dd715656453ee198f8ee2c16a6a6e..4bcc5d2f80c925b3b66feaca5c484e712d11a456 100644
+--- a/widget/windows/filedialog/WinFileDialogCommands.cpp
++++ b/widget/windows/filedialog/WinFileDialogCommands.cpp
+@@ -86,7 +86,7 @@ struct Applicator {
+   }
+   HRESULT Apply(SetFolder const& c) {
+     RefPtr<IShellItem> folder;
+-    if (SUCCEEDED(SHCreateItemFromParsingName(
++    if (SUCCEEDED(WinUtils::SHCreateItemFromParsingName(
+             c.path().get(), nullptr, IID_IShellItem, getter_AddRefs(folder)))) {
+       return dialog->SetFolder(folder);
+     }
+diff --git a/widget/windows/nsLookAndFeel.cpp b/widget/windows/nsLookAndFeel.cpp
+index 0457e929edbcf90244170e8a82abd8078b4f7a0a..8863da82c3289772395eb0c871e5e5748c7694ab 100644
+--- a/widget/windows/nsLookAndFeel.cpp
++++ b/widget/windows/nsLookAndFeel.cpp
+@@ -200,7 +200,7 @@ void nsLookAndFeel::UpdateTitlebarInfo(HWND aWnd) {
+   if (!sTitlebarInfoPopulatedAero &&
+       gfxWindowsPlatform::GetPlatform()->DwmCompositionEnabled()) {
+     RECT captionButtons;
+-    if (SUCCEEDED(DwmGetWindowAttribute(aWnd, DWMWA_CAPTION_BUTTON_BOUNDS,
++    if (SUCCEEDED(WinUtils::dwmGetWindowAttributePtr(aWnd, DWMWA_CAPTION_BUTTON_BOUNDS,
+                                         &captionButtons,
+                                         sizeof(captionButtons)))) {
+       sCommandButtonBoxMetrics.cx =
+diff --git a/widget/windows/nsWindow.cpp b/widget/windows/nsWindow.cpp
+index 2e3873b648e25eb8615180f1e49bfd8b9d7289d7..550632dce52accc8e4c7c41d98d74d7d815d1c50 100644
+--- a/widget/windows/nsWindow.cpp
++++ b/widget/windows/nsWindow.cpp
+@@ -828,8 +828,13 @@
+ 
+ // Ground-truth query: does Windows claim the window is cloaked right now?
+ static bool IsCloaked(HWND hwnd) {
++  if (!WinUtils::dwmGetWindowAttributePtr) {
++    return false;
++  }
++
+   DWORD cloakedState;
+-  HRESULT hr = ::DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloakedState,
+-                                       sizeof(cloakedState));
++  HRESULT hr = WinUtils::dwmGetWindowAttributePtr(hwnd, DWMWA_CLOAKED,
++                                                  &cloakedState,
++                                                  sizeof(cloakedState));
+ 
+   if (FAILED(hr)) {
+@@ -1277,9 +1277,9 @@ const wchar_t kShellLibraryName[] =  L"shell32.dll";
+   // that we have a mWnd.
+   mDefaultScale = -1.0;
+ 
+-  if (mIsRTL) {
++  if (mIsRTL && WinUtils::dwmSetWindowAttributePtr) {
+     DWORD dwAttribute = TRUE;
+-    DwmSetWindowAttribute(mWnd, DWMWA_NONCLIENT_RTL_LAYOUT, &dwAttribute,
++    WinUtils::dwmSetWindowAttributePtr(mWnd, DWMWA_NONCLIENT_RTL_LAYOUT, &dwAttribute,
+                           sizeof dwAttribute);
+   }
+ 
+@@ -1377,7 +1377,7 @@ void nsWindow::LocalesChanged() {
+   bool isRTL = intl::LocaleService::GetInstance()->IsAppLocaleRTL();
+   if (mIsRTL != isRTL) {
+     DWORD dwAttribute = isRTL;
+-    DwmSetWindowAttribute(mWnd, DWMWA_NONCLIENT_RTL_LAYOUT, &dwAttribute,
++    if (WinUtils::dwmSetWindowAttributePtr) WinUtils::dwmSetWindowAttributePtr(mWnd, DWMWA_NONCLIENT_RTL_LAYOUT, &dwAttribute,
+                           sizeof dwAttribute);
+     mIsRTL = isRTL;
+   }
+@@ -1833,7 +1833,7 @@ void nsWindow::Show(bool aState) {
+         // shell to implement virtual desktops; we don't have to worry about
+         // accidentally forcing something on another desktop to become visible.)
+         constexpr static const auto CloakWindow = [](HWND hwnd, BOOL state) {
+-          ::DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &state, sizeof(state));
++          if (WinUtils::dwmSetWindowAttributePtr) WinUtils::dwmSetWindowAttributePtr(hwnd, DWMWA_CLOAK, &state, sizeof(state));
+         };
+ 
+         // Clear the window using a theme-appropriate color.
+@@ -2483,7 +2483,7 @@ void nsWindow::MoveToWorkspace(const nsAString& workspaceID) {
+ 
+ void nsWindow::SuppressAnimation(bool aSuppress) {
+   DWORD dwAttribute = aSuppress ? TRUE : FALSE;
+-  DwmSetWindowAttribute(mWnd, DWMWA_TRANSITIONS_FORCEDISABLED, &dwAttribute,
++  if (WinUtils::dwmSetWindowAttributePtr) WinUtils::dwmSetWindowAttributePtr(mWnd, DWMWA_TRANSITIONS_FORCEDISABLED, &dwAttribute,
+                         sizeof dwAttribute);
+ }
+ 
+@@ -2845,15 +2845,15 @@ void nsWindow::UpdateGetWindowInfoCaptionStatus(bool aActiveCaption) {
+ }
+ 
+ void nsWindow::SetColorScheme(const Maybe<ColorScheme>& aScheme) {
+-  if (!IsWin10OrLater()) {
++  if (!IsWin10OrLater() || !WinUtils::dwmSetWindowAttributePtr) {
+     return;
+   }
+   BOOL dark =
+       aScheme.valueOrFrom(LookAndFeel::SystemColorScheme) == ColorScheme::Dark;
+-  DwmSetWindowAttribute(mWnd, DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1, &dark,
+-                        sizeof dark);
+-  DwmSetWindowAttribute(mWnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark,
+-                        sizeof dark);
++  WinUtils::dwmSetWindowAttributePtr(
++      mWnd, DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1, &dark, sizeof dark);
++  WinUtils::dwmSetWindowAttributePtr(
++      mWnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);
+ }
+ 
+ void nsWindow::SetMicaBackdrop(bool aEnabled) {
+@@ -2891,7 +2891,7 @@ void nsWindow::UpdateMicaBackdrop(bool aForce) {
+         return DWMSBT_TABBEDWINDOW;
+     }
+   }();
+-  ::DwmSetWindowAttribute(mWnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop,
++  if (WinUtils::dwmSetWindowAttributePtr) WinUtils::dwmSetWindowAttributePtr(mWnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop,
+                           sizeof backdrop);
+   if (IsPopup()) {
+     // For popups, we need a couple extra tweaks:
+@@ -2902,7 +2902,7 @@ void nsWindow::UpdateMicaBackdrop(bool aForce) {
+     //    acrylic). See also the WM_NCACTIVATE implementation.
+     const DWM_WINDOW_CORNER_PREFERENCE corner =
+         useBackdrop ? DWMWCP_ROUND : DWMWCP_DEFAULT;
+-    ::DwmSetWindowAttribute(mWnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner,
++    if (WinUtils::dwmSetWindowAttributePtr) WinUtils::dwmSetWindowAttributePtr(mWnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner,
+                             sizeof corner);
+     ::PostMessageW(mWnd, WM_NCACTIVATE, TRUE, -1);
+   }
+@@ -3339,8 +3339,8 @@ void nsWindow::UpdateGlass() {
+ 
+   // Extends the window frame behind the client area
+   if (gfxWindowsPlatform::GetPlatform()->DwmCompositionEnabled()) {
+-    DwmExtendFrameIntoClientArea(mWnd, &margins);
+-    DwmSetWindowAttribute(mWnd, DWMWA_NCRENDERING_POLICY, &policy,
++    WinUtils::dwmExtendFrameIntoClientAreaPtr(mWnd, &margins);
++    WinUtils::dwmSetWindowAttributePtr(mWnd, DWMWA_NCRENDERING_POLICY, &policy,
+                           sizeof policy);
+   }
+ }
+@@ -5108,7 +5108,7 @@ bool nsWindow::ProcessMessageInternal(UINT msg, WPARAM& wParam, LPARAM& lParam,
+       /* We don't do this for win10 glass with a custom titlebar,
+        * in order to avoid the caption buttons breaking. */
+       !(IsWin10OrLater() && HasGlass()) &&
+-      DwmDefWindowProc(mWnd, msg, wParam, lParam, &dwmHitResult)) {
++      WinUtils::dwmDwmDefWindowProcPtr(mWnd, msg, wParam, lParam, &dwmHitResult)) {
+     *aRetValue = dwmHitResult;
+     return true;
+   }
+@@ -6252,7 +6252,7 @@ bool nsWindow::ProcessMessageInternal(UINT msg, WPARAM& wParam, LPARAM& lParam,
+       // updates when the value actually changes
+       if (XRE_IsParentProcess()) {
+         BOOL dwmEnabled = FALSE;
+-        if (FAILED(::DwmIsCompositionEnabled(&dwmEnabled)) || !dwmEnabled) {
++        if (!WinUtils::dwmIsCompositionEnabledPtr || FAILED(WinUtils::dwmIsCompositionEnabledPtr(&dwmEnabled)) || !dwmEnabled) {
+           gfxVars::SetDwmCompositionEnabled(false);
+         } else {
+           gfxVars::SetDwmCompositionEnabled(true);
+@@ -7842,7 +7842,7 @@ void nsWindow::UpdateOpaqueRegionInternal() {
+       margins.cyBottomHeight += ncmargin.bottom;
+     }
+   }
+-  DwmExtendFrameIntoClientArea(mWnd, &margins);
++  if (WinUtils::dwmExtendFrameIntoClientAreaPtr) WinUtils::dwmExtendFrameIntoClientAreaPtr(mWnd, &margins);
+   MaybeInvalidateTranslucentRegion();
+ }
+ 

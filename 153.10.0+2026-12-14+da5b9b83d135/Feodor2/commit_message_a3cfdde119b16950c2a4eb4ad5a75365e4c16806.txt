@@ -1,0 +1,1 @@
+Bug 2037099 - Remove GLS prefs from Windows r=handyman,firefox-build-system-reviewers,sergesanspaille    2026-05-07 21:07:23    a3cfdde119b16950c2a4eb4ad5a75365e4c16806
